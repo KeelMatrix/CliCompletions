@@ -29,18 +29,55 @@ NOTES = "### Added\n\n- Generate a completion file."
 CHANGELOG = f"## [0.1.0] - 2026-01-01\n\n{NOTES}\n"
 
 
+def prose_install_cases():
+    for version, command in (("conflicting", WRONG), ("duplicate", INSTALL),
+                             ("unversioned", INSTALL.split(" --version")[0])):
+        for form, prose in (("direct", command), ("embedded", f"For this release, run {command}.")):
+            for position, readme in (("before", README.replace(BLOCK, f"{prose}\n\n{BLOCK}")),
+                                     ("after", f"{README}\n{prose}\n")):
+                for ending, newline in (("LF", "\n"), ("CRLF", "\r\n")):
+                    yield f"{version} {form} command {position} fence ({ending})", readme.replace("\n", newline)
+
+    for name, prose in (
+        ("wrapped and tab-separated", "To install the tool, run dotnet\ttool\ninstall\nKeelMatrix.CliCompletions."),
+        ("quoted package with flags first", 'Run dotnet tool install --version 0.1.1 "KeelMatrix.CliCompletions".'),
+        ("quoted command words", 'Run "dotnet" "tool" "install" KeelMatrix.CliCompletions.'),
+        ("typographic quotes", "Run “dotnet” “tool” “install” ‘KeelMatrix.CliCompletions’."),
+        ("case-insensitive package", WRONG.replace("KeelMatrix.CliCompletions", "keelmatrix.clicompletions")),
+        ("package at end of sentence", "Run dotnet tool install KeelMatrix.CliCompletions."),
+        ("package before ellipsis", "Run dotnet tool install KeelMatrix.CliCompletions..."),
+        ("embedded emphasis", "The local tool uses *a manifest*."),
+        ("HTML entity", "Use dotnet&#32;tool install KeelMatrix.CliCompletions."),
+        ("Markdown escape", r"Run dotnet tool install KeelMatrix\.CliCompletions."),
+        ("nonbreaking separator", "Run dotnet\u00a0tool install KeelMatrix.CliCompletions."),
+        ("invisible format character", "Run dot\u200bnet tool install KeelMatrix.CliCompletions."),
+    ):
+        yield name, f"{README}\n{prose}\n"
+
+
 def install_cases():
     wrong_block = BLOCK.replace(INSTALL, WRONG)
     yield "single block", README, True
     yield "CRLF", README.replace("\n", "\r\n"), True
     yield "bare carriage return", README.replace("\n", "\r"), False
     yield "manifest first", README.replace(INSTALL, f"{MANIFEST}\n{INSTALL}"), True
+    yield "manifest first with blank code lines", README.replace(INSTALL, f"\n{MANIFEST}\n \t\n{INSTALL}\n"), True
+    explanatory = README.replace("Install the tool from NuGet.",
+                                 "Install the tool from NuGet (a local tool manifest is required).\n"
+                                 "Use the existing manifest if it’s already available.")
+    yield "wrapped explanatory prose on both sides", explanatory + "\nThe manifest records the version.\n", True
+    yield "manifest and explanatory prose in CRLF", explanatory.replace(
+        INSTALL, f"{MANIFEST}\n{INSTALL}").replace("\n", "\r\n"), True
+    yield "other package with a shared prefix", README + "\nRun dotnet tool install KeelMatrix.CliCompletions.Other.\n", True
+    yield "general tool install explanation", README + "\nThe dotnet tool install command uses the local manifest.\n", True
     yield "tilde fence with an indented closer", README.replace("```", "~~~").replace("~~~\n", "   ~~~\n"), True
     yield "unrelated example", README + f"\n## Examples\n\n{wrong_block}", True
     yield "literal nested example outside section", f"~~~markdown\n{README}~~~\n\n{README}", True
     yield "correct then wrong fence", README + f"\nAnother option.\n\n{wrong_block}", False
     yield "wrong then correct fence", README.replace(INSTALL, WRONG) + f"\n{BLOCK}", False
     yield "second identical fence", README + f"\n{BLOCK}", False
+    yield "prose immediately before fence", README.replace(BLOCK, f"Run {WRONG}.\n{BLOCK}"), False
+    yield "prose immediately after fence", README + f"Run {WRONG}.\n", False
     yield "extra shell dialect", README + f"\n{wrong_block.replace('bash', 'sh')}", False
     yield "duplicate section", README + f"\n## Examples\n\n{README}", False
     yield "duplicate after indented fence close", README + f"\n~~~text\n   ~~~\n{README}~~~\n", False
@@ -67,8 +104,16 @@ def install_cases():
     yield "here document", README.replace(INSTALL, f"cat <<'EOF'\n{INSTALL}\nEOF"), False
     yield "manifest after install", README.replace(INSTALL, f"{INSTALL}\n{MANIFEST}"), False
     yield "duplicate manifest", README.replace(INSTALL, f"{MANIFEST}\n{MANIFEST}\n{INSTALL}"), False
+    for name, readme in prose_install_cases():
+        yield name, readme, False
     for marker in release.README_MARKERS:
         yield f"release with marker {marker}", README + f"\n{marker}\n", False
+
+
+def draft_readme(readme):
+    ending = "\r\n" if "\r\n" in readme else "\n"
+    return (readme.replace("## Install", "## Installation (Coming Soon)") +
+            ending + ending.join(release.README_MARKERS[:2]))
 
 
 class ReleaseContractTests(unittest.TestCase):
@@ -153,6 +198,7 @@ class ReleaseContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(refusal, result.stderr)
+                    self.assertEqual(result.stdout, "")
                     self.assertEqual(output.read_bytes(), b"")
                 self.assertFalse((root / "artifacts").exists())
 
@@ -167,13 +213,23 @@ class ReleaseContractTests(unittest.TestCase):
             project_readme.write_text(README, encoding="utf-8")
             changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"), encoding="utf-8")
             prepare(False, refusal="changelog")
+            changelog.write_text(CHANGELOG, encoding="utf-8")
+            project = root / release.PROJECT.relative_to(release.ROOT)
+            project.write_text(project.read_text(encoding="utf-8").replace(
+                "<PackageId>KeelMatrix.CliCompletions</PackageId>",
+                "<PackageId>KeelMatrix.OtherTool</PackageId>",
+            ), encoding="utf-8")
+            prepare(False, refusal="PackageId")
 
     def test_packed_readme_uses_same_install_contract_after_byte_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "README.md"
             with patch.object(package, "PACKAGE_README", source):
-                for name, readme, passes in install_cases():
-                    with self.subTest(case=name):
+                cases = [(name, readme, passes, True) for name, readme, passes in install_cases()]
+                cases.extend((name, draft_readme(readme), False, False) for name, readme in prose_install_cases())
+                cases.append(("draft single block", draft_readme(README), True, False))
+                for name, readme, passes, finalized in cases:
+                    with self.subTest(case=name, finalized=finalized):
                         data = readme.encode("utf-8")
                         source.write_bytes(data)
                         archive_bytes = BytesIO()
@@ -181,13 +237,13 @@ class ReleaseContractTests(unittest.TestCase):
                             archive.writestr("README.md", data)
                         with ZipFile(archive_bytes) as archive:
                             if passes:
-                                package.check_readme(archive, VERSION, finalized=True)
+                                package.check_readme(archive, VERSION, finalized=finalized)
                                 source.write_bytes(data + b"\n")
                                 with self.assertRaisesRegex(SystemExit, "differs"):
-                                    package.check_readme(archive, VERSION, finalized=True)
+                                    package.check_readme(archive, VERSION, finalized=finalized)
                             else:
                                 with self.assertRaises(ValueError):
-                                    package.check_readme(archive, VERSION, finalized=True)
+                                    package.check_readme(archive, VERSION, finalized=finalized)
 
     def test_development_requires_both_readmes_to_match_lifecycle(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -195,7 +251,7 @@ class ReleaseContractTests(unittest.TestCase):
             root_readme = root / "README.md"
             project_readme = root / "Package-README.md"
             changelog = root / "CHANGELOG.md"
-            draft = README.replace("## Install", "## Installation (Coming Soon)") + "\n" + "\n".join(release.README_MARKERS[:2])
+            draft = draft_readme(README)
             changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"), encoding="utf-8")
             with patch.multiple(release, ROOT=root, PACKAGE_README=project_readme), \
                     patch.object(release, "project_version", return_value=VERSION):
@@ -209,6 +265,10 @@ class ReleaseContractTests(unittest.TestCase):
                                    *(draft.replace(marker, "") for marker in release.README_MARKERS[:2])):
                         with self.subTest(path=target.name, defect=defect), self.assertRaises(ValueError):
                             target.write_text(defect, encoding="utf-8")
+                            release.validate_source()
+                    for name, readme in prose_install_cases():
+                        with self.subTest(path=target.name, case=name), self.assertRaises(ValueError):
+                            target.write_bytes(draft_readme(readme).encode("utf-8"))
                             release.validate_source()
                     target.write_text(draft, encoding="utf-8")
 

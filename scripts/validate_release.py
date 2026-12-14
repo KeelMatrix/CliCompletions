@@ -18,14 +18,23 @@ README_MARKERS = (
 ATX_HEADING = re.compile(r"(#{1,6}) ([A-Za-z0-9][A-Za-z0-9 .()/-]*)")
 INSTALL_HEADING = re.compile(r"\b(?:install|installation)\b", re.I)
 FENCE = re.compile(r"(`{3,}|~{3,})([^\r\n]*)")
+PLAIN_PROSE = re.compile(r"""[\w \t.,:;!?()/'"+=#%’‘“”–—-]+""")
+INSTALL_INVOCATION = re.compile(
+    r"""(?<![\w.-])dotnet['"’”]?\s+['"‘“]?tool['"’”]?\s+['"‘“]?install['"’”]?(?=\s)""",
+    re.ASCII | re.IGNORECASE,
+)
+PACKAGE_WORD = re.compile(
+    rf"(?<![\w.-]){re.escape(PACKAGE)}(?![\w-]|\.+[\w-])", re.ASCII | re.IGNORECASE,
+)
 
 
-def install_block(readme, heading):
+def install_section(readme, heading):
     """Read the whole README using the block grammar described in CONTRIBUTING."""
     in_install = False
     seen_heading = False
     block = None
     fence = None
+    prose = []
     readme = readme.replace("\r\n", "\n")
     if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", readme):
         raise ValueError("README contains an unsupported control character")
@@ -33,11 +42,13 @@ def install_block(readme, heading):
         if fence:
             if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*", line):
                 fence = None
-            elif in_install and line.strip():
+            elif in_install and line.strip(" \t"):
                 block.append(line)
             continue
 
-        if not line.strip():
+        if not line.strip(" \t"):
+            if in_install:
+                prose.append("")
             continue
         title = ATX_HEADING.fullmatch(line.rstrip(" \t"))
         if title:
@@ -58,18 +69,29 @@ def install_block(readme, heading):
                 if block is not None or opener[2] != "bash":
                     raise ValueError("README installation section allows one Bash block")
                 block = []
+                prose.append("")
             continue
         # This grammar keeps HTML, indented blocks and other containers from
         # hiding a heading or supplying a second executable install example.
-        if "<" not in line:
-            if line[0].isalpha() and (not in_install or not any(char in line for char in "`[]")):
+        if in_install:
+            if line[0].isalpha() and "_" not in line and PLAIN_PROSE.fullmatch(line):
+                prose.append(line)
                 continue
-            if not in_install and line.startswith(("> ", "|", "![", "`")):
+        elif "<" not in line:
+            if line[0].isalpha():
+                continue
+            if line.startswith(("> ", "|", "![", "`")):
                 continue
         raise ValueError(f"README line {number} needs top-level headings and plain installation prose")
     if fence is not None or block is None:
         raise ValueError("README needs a visible installation heading with a closed Bash block")
-    return block
+    return block, "\n".join(prose).split("\n\n")
+
+
+def count_install_commands(text):
+    # Each install introducer owns the text up to the next one, within a
+    # single prose paragraph or code line. The package ID may follow options.
+    return sum(PACKAGE_WORD.search(arguments) is not None for arguments in INSTALL_INVOCATION.split(text)[1:])
 
 
 def validate_readme(readme, version, finalized):
@@ -80,7 +102,9 @@ def validate_readme(readme, version, finalized):
         raise ValueError("The development README must identify the package as unreleased")
 
     heading = "## Install" if finalized else "## Installation (Coming Soon)"
-    block = install_block(readme, heading)
+    block, paragraphs = install_section(readme, heading)
+    if sum(count_install_commands(text) for text in (*block, *paragraphs)) != 1:
+        raise ValueError("README installation section must contain exactly one command to install " + PACKAGE)
     install = f"dotnet tool install {PACKAGE} --version {version}"
     if block not in ([install], ["dotnet new tool-manifest", install]):
         raise ValueError("README installation block must contain only the exact versioned tool install command "
@@ -159,6 +183,8 @@ def validate_source(tag=None):
 
 def project_version():
     project = ET.parse(PROJECT)
+    if project.findtext(".//PackageId") != PACKAGE:
+        raise ValueError("PackageId does not match " + PACKAGE)
     version = project.findtext(".//Version")
     for field in ("AssemblyVersion", "FileVersion"):
         if project.findtext(f".//{field}") != f"{version}.0":
