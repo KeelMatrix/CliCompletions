@@ -83,27 +83,37 @@ def read_until(fd, marker):
 def readline(script, cases):
     pid, fd = pty.fork()
     if pid == 0:
-        os.environ.update(PS1="km-test> ", INPUTRC="/dev/null", LC_ALL="C", TERM="dumb")
+        os.environ.update(PS1="km-test> ", INPUTRC="/dev/null", LC_ALL="C.UTF-8", TERM="dumb")
         os.execvp("bash", ["bash", "--noprofile", "--norc", "-i"])
     try:
         read_until(fd, b"km-test> ")
-        names = sorted({line.split()[0] for line, _ in cases if "/" not in line.split()[0]})
+        names = ["yourapp", "aliasapp"]
         commands = " ".join(shlex.quote(name) for name in names)
         setup = (
             f"source {shlex.quote(str(script))}; "
             "read -r _ _ actual _ <<< \"$(complete -p yourapp)\"; "
             "observe() { \"$actual\" \"$@\"; printf '\\n@@%s@@\\n' "
             "\"$(IFS='|'; printf '%s' \"${COMPREPLY[*]}\")\"; }; "
+            "bind -x '\"\\C-x\\C-b\": printf \"\\nBUFFER:%s:%s:END\\n\" \"$READLINE_POINT\" \"$READLINE_LINE\"'; "
             f"complete -F observe -- {commands}; printf '\\n%s\\n' KMINIT\n"
         )
         os.write(fd, setup.encode())
         read_until(fd, b"\r\nKMINIT\r\n")
         for line, expected in cases:
-            os.write(fd, line.encode() + b"\t")
+            left, separator, right = line.partition("|")
+            os.write(fd, (left + right).encode() + b"\x02" * len(right) + b"\t")
             output = read_until(fd, b"@@\r\n")
             found = re.findall(rb"@@([^@\r\n]*)@@", output)[-1].decode()
             candidates = [] if not found else found.split("|")
             assert sorted(candidates) == sorted(expected), (line, candidates, expected)
+            if separator:
+                os.write(fd, b"\x18\x02")
+                buffer = read_until(fd, b":END\r\n")
+                point, actual = re.findall(rb"\r\nBUFFER:(\d+):(.*):END\r\n", buffer)[-1]
+                if not expected:
+                    assert actual.decode() == left + right and int(point) == len(left), (line, actual, point)
+                else:
+                    assert actual.decode() == left.rsplit(" ", 1)[0] + " " + expected[0] + right, (line, actual)
             os.write(fd, b"\x01\x0b")  # Move to start, then clear the line.
     finally:
         os.close(fd)
@@ -221,7 +231,7 @@ def test(tool, sample, work):
         ["yourapp", "r", "a", "--format", "unlisted"],
     ]])
 
-    readline(script, [
+    readline_cases = [
         ("yourapp r a --q", ["--quiet"]),
         ("aliasapp --global r --debug a --v", ["--verbose"]),
         ("yourapp repo --target 'https://example.test/a=b@c' a", ["a", "add"]),
@@ -235,7 +245,37 @@ def test(tool, sample, work):
         ("yourapp repo add --format -- --v", []),
         ("yourapp repo add -- --v", []),
         ("./yourapp repo add --q", []),
-    ])
+        ("yourapp re|po", []),
+        ("aliasapp repo a|dd", []),
+        ("yourapp repo add --qui|et", []),
+        ("yourapp repo add --qu|ZZ", []),
+        ("yourapp repo add -f j|unk", []),
+        ("yourapp repo add -f cs|ZZ", []),
+        ("yourapp repo add \u03bb --q|uiet", []),
+        ("yourapp repo add --q|:suffix", []),
+        ("yourapp repo add --q| --format json", ["--quiet"]),
+    ]
+    for delimiter in "=:@":
+        for prefix, suffix in (
+            ("yourapp repo add --quiet", "--v"),
+            ("yourapp repo add -f", "--v"),
+            ("yourapp repo add --format", "--v"),
+            ("yourapp repo add --debug", "--v"),
+            ("yourapp repo add 'a b' --debug", "--v"),
+            ("yourapp repo add one\\\\ two -v", "--q"),
+            ("true; KM_TEST=yes aliasapp repo add \u03bb -v", "--q"),
+        ):
+            candidate = "--quiet" if suffix == "--q" else "--verbose"
+            readline_cases.extend([
+                (f"{prefix}{delimiter}yes {suffix}", []),
+                (f"{prefix} {delimiter}yes {suffix}", [candidate]),
+            ])
+        readline_cases.extend([
+            (f"yourapp repo --target{delimiter}yes a", []),
+            (f"yourapp repo --target '{delimiter}yes' a", ["a", "add"]),
+            (f"yourapp repo add --quiet{delimiter}|--v", []),
+        ])
+    readline(script, readline_cases)
     # The two root names have separate function identities even when their subtrees agree.
     root["name"] = "otherapp"
     root["aliases"] = []
@@ -247,7 +287,7 @@ def test(tool, sample, work):
     run("bash", "--noprofile", "--norc", "-ec", 'source "$1"; source "$2"; complete -p yourapp otherapp',
         "test", direct, alternate)
     check_effects(direct, tool, exported, work, direct_bytes)
-    print("20 direct, 10 enriched, 11 restrictive token-array cases and 13 Readline contexts passed")
+    print(f"41 token-array cases and {len(readline_cases)} Readline contexts passed")
 
 
 if __name__ == "__main__":

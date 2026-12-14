@@ -43,9 +43,9 @@ Bash completion supports the cases described in the [README](../README.md#comple
 
 ## Files and diagnostics
 
-Use explicit local paths. The tool reads one regular input file and then builds the complete script before creating a uniquely named sibling temporary file. It refuses a destination symlink, a non-regular destination, a missing output directory, and an output that resolves to the same file as the input. Without `--force`, concurrent writers cannot overwrite a destination created by another writer. With `--force`, a successful same-directory rename replaces the prior file as one operation. Cancellation before rename preserves the prior destination and removes the owned temporary file. Completion after rename reports success. These guarantees apply to ordinary local filesystems in caller-controlled directories. They exclude crash durability, network-filesystem transactions, and hostile directory races.
+Use explicit local paths. Linux resolves the supplied path components in filesystem order. A missing intermediate directory fails, even if the next component is a parent traversal. The tool reads one regular input file and then builds the complete script before creating a uniquely named sibling temporary file. It refuses a destination symlink, a non-regular destination, a missing output directory, and an output that resolves to the same file as the input. Without `--force`, concurrent writers cannot overwrite a destination created by another writer. With `--force`, a successful same-directory rename replaces the prior file as one operation. Cancellation before rename preserves the prior destination and removes the owned temporary file. Completion after rename reports success. These guarantees apply to ordinary local filesystems in caller-controlled directories. They exclude crash durability, network-filesystem transactions, and hostile directory races.
 
-The tool writes a fixed text success line to stdout. Errors go to stderr. `--diagnostics json` writes one object with schema version 1, status `error`, a stable code, and `jsonPointer`. The pointer is null when there is no safe location. For an unknown key it identifies the nearest known parent. User values, file paths, and exception text are excluded.
+The tool writes a fixed text success line to stdout. Errors go to stderr. Text usage errors identify the missing, duplicate, conflicting, unrecognized, or invalid argument without echoing supplied values. `--diagnostics json` writes one object with schema version 1, status `error`, a stable code, and `jsonPointer`. The pointer is null when there is no safe location. For an unknown key it identifies the nearest known parent. If a JSON string cannot be decoded at a known field or array item, the pointer identifies that location. User values, file paths, and exception text are excluded.
 
 | Code | Exit | Meaning |
 | --- | ---: | --- |
@@ -58,3 +58,9 @@ The tool writes a fixed text success line to stdout. Errors go to stderr. `--dia
 | `CC_EXISTS` | 4 | Existing regular destination without `--force` |
 | `CC_IO` | 4 | Input/output failure, including unsupported file types |
 | `CC_CANCELLED` | 130 | Cancelled before output commit |
+
+## Compatibility
+
+The profile ID `spectre-scalar-v1` fixes the accepted Spectre producer, OpenCLI draft, field grammar, defaults, and completion behavior above. Existing accepted exports and safe diagnostic locations are compatibility cases. JSON error readers can rely on the four fields and stable code meanings in schema version 1. Text guidance can change without a schema revision. Regenerate and source scripts after upgrading the generator to pick up compatible corrections. Generated scripts have no dependency on the installed tool.
+
+Use a new profile ID for incompatible changes to the accepted grammar or completion semantics, and a new diagnostic schema version for incompatible changes to the error shape or code meanings. Record version changes in the changelog before release. See the [contributor checks](../CONTRIBUTING.md) for the preserved cases.

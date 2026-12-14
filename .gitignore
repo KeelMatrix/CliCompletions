@@ -1,7 +1,11 @@
 **/bin/
 **/obj/
 artifacts/
+*.nupkg
+*.snupkg
 TestResults/
+coverage/
+coverage.*
 .vs/
 .idea/
 .vscode/
@@ -11,5 +15,9 @@ TestResults/
 *.log
 __pycache__/
 .env
-.env.local
+.env.*
+!.env.example
 .keelmatrix/
+keelmatrix.telemetry.json
+.DS_Store
+Thumbs.db

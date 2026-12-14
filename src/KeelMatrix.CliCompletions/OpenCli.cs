@@ -54,11 +54,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
     private Command ReadDocument(JsonElement document)
     {
         Object(document, "", "opencli", "command", "info");
-        if (Property(document, "opencli").ValueKind != JsonValueKind.String)
-        {
-            throw new Diagnostic(Code.Profile, "/opencli");
-        }
-        if (String(Property(document, "opencli")) != "0.1-draft")
+        if (RequiredText(Property(document, "opencli"), "/opencli") != "0.1-draft")
         {
             throw new Diagnostic(Code.Version, "/opencli");
         }
@@ -344,9 +340,9 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         };
 
     private static string RequiredText(JsonElement element, string pointer) =>
-        element.ValueKind == JsonValueKind.String ? String(element) : throw new Diagnostic(Code.Profile, pointer);
+        element.ValueKind == JsonValueKind.String ? String(element, pointer) : throw new Diagnostic(Code.Profile, pointer);
 
-    private static string String(JsonElement element)
+    private static string String(JsonElement element, string pointer)
     {
         try
         {
@@ -354,7 +350,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         }
         catch (InvalidOperationException)
         {
-            throw new Diagnostic(Code.Json);
+            throw new Diagnostic(Code.Json, pointer);
         }
     }
 

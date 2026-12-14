@@ -9,7 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from validate_release import PACKAGE, PROJECT, ROOT, project_version, validate_readme, validate_source
+from validate_release import PACKAGE, PACKAGE_README, PROJECT, ROOT, project_version, validate_readme, validate_source
 
 URL = "https://github.com/KeelMatrix/CliCompletions"
 TAGS = {
@@ -91,9 +91,11 @@ def check_archives(directory, icon, finalized):
         require(main.read(symbols) == pdb and pdb.startswith(b"BSJB"), "Missing or different portable symbols")
         source = f"https://raw.githubusercontent.com/KeelMatrix/CliCompletions/{commit}/".encode()
         require(source in pdb, "SourceLink does not point to this commit")
-        for doc in ("README.md", "LICENSE", "THIRD-PARTY-NOTICES.md"):
+        for doc in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
             require(main.read(doc) == (ROOT / doc).read_bytes(), f"{doc} differs from the repository version")
-        validate_readme(main.read("README.md").decode(), version, finalized=finalized)
+        readme = main.read("README.md")
+        require(readme == PACKAGE_README.read_bytes(), "README.md differs from the shipping project README")
+        validate_readme(readme.decode(), version, finalized=finalized)
         if icon:
             require(metadata.findtext("{*}icon") == "icon.png", "Package icon path is incorrect")
             data = main.read("icon.png")
@@ -113,7 +115,7 @@ if __name__ == "__main__":
     options = sys.argv[2:]
     if any(option not in ("--without-icon", "--release") for option in options):
         raise SystemExit("Unknown package inspection option")
-    finalized = validate_source()
+    finalized = validate_source() is not None
     if "--release" in options and not finalized:
         raise SystemExit("Release package requires finalized documentation")
     check_archives(Path(sys.argv[1]), "--without-icon" not in options, finalized)

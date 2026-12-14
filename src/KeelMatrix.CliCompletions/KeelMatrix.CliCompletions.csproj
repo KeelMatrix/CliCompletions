@@ -23,9 +23,10 @@
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="KeelMatrix.Telemetry" Version="[0.1.1]" />
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="[11.0.100]" PrivateAssets="all" />
-    <None Include="../../README.md;../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
+    <PackageReference Include="KeelMatrix.Telemetry" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
+    <None Update="README.md" Pack="true" PackagePath="" />
+    <None Include="../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
     <None Include="$(MSBuildProjectDirectory)/../../icon.png" Pack="true" PackagePath="" Condition="'$(PackageIcon)' != ''" />
     <EmbeddedResource Include="Completion.bash" />
     <InternalsVisibleTo Include="KeelMatrix.CliCompletions.Tests" />

@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "src/KeelMatrix.CliCompletions/KeelMatrix.CliCompletions.csproj"
+PACKAGE_README = PROJECT.with_name("README.md")
 PACKAGE = "KeelMatrix.CliCompletions"
 README_MARKERS = (
     "This project is currently under active development",
@@ -27,18 +28,31 @@ def validate_readme(readme, version, finalized):
         raise ValueError("The development README must identify the package as unreleased")
 
 
+def version_section(changelog, version):
+    headings = list(re.finditer(r"(?m)^ {0,3}##[ \t]+(.+)$", changelog))
+    mentions = re.compile(r"(?<![\w.])" + re.escape(version) + r"(?![\w.])")
+    sections = [
+        (heading[1].strip(), changelog[heading.end():next_start].strip())
+        for heading, next_start in zip(headings, [h.start() for h in headings[1:]] + [len(changelog)])
+        if mentions.search(heading[1])
+    ]
+    if len(sections) != 1:
+        raise ValueError("The release version must have exactly one changelog section")
+    return sections[0]
+
+
 def validate_contract(tag, version, readme, changelog):
     if not re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", tag, re.ASCII) or tag != f"v{version}":
         raise ValueError("Release tag does not match the package version")
     validate_readme(readme, version, finalized=True)
-    sections = re.split(r"(?m)^## ", changelog)
-    entry = next((section for section in sections[1:] if section.startswith(version + " - ")), "")
-    heading, _, body = entry.partition("\n")
-    match = re.fullmatch(re.escape(version) + r" - (\d{4}-\d{2}-\d{2})", heading, re.ASCII)
-    if not match or date.fromisoformat(match[1]) > date.today():
+    heading, body = version_section(changelog, version)
+    match = re.fullmatch(r"\[" + re.escape(version) + r"\] - (\d{4}-\d{2}-\d{2})", heading, re.ASCII)
+    try:
+        finalized = match is not None and date.fromisoformat(match[1]) <= date.today()
+    except ValueError:
+        finalized = False
+    if not finalized:
         raise ValueError("The changelog needs a finalized release heading and valid date")
-    if len([section for section in sections[1:] if section.startswith(version + " - ")]) != 1:
-        raise ValueError("The release version must appear once in the changelog")
     paragraphs = re.findall(r"(?m)^### (.+)$", body)
     if paragraphs != ["Added"] or not re.search(r"(?m)^- \S", body):
         raise ValueError("The first release must contain an Added section with consumer-facing entries")
@@ -46,15 +60,24 @@ def validate_contract(tag, version, readme, changelog):
                  r"this removes|this fixes|changed from|planned|not yet published|TBD)\b", body, re.I):
         raise ValueError("The first release entry contains pre-release wording")
 
+    return body
 
-def validate_source():
+
+def validate_source(tag=None):
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    package_readme = PACKAGE_README.read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     version = project_version()
-    if any(marker in readme for marker in README_MARKERS):
+    if tag is None and any(marker in readme for marker in README_MARKERS):
         validate_readme(readme, version, finalized=False)
-        return False
-    validate_contract(f"v{version}", version, readme, (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-    return True
+        validate_readme(package_readme, version, finalized=False)
+        heading, _ = version_section(changelog, version)
+        if heading != f"[{version}] - Planned":
+            raise ValueError("The changelog needs one planned section for the unreleased version")
+        return None
+    body = validate_contract(f"v{version}" if tag is None else tag, version, readme, changelog)
+    validate_readme(package_readme, version, finalized=True)
+    return body
 
 
 def project_version():
@@ -68,8 +91,9 @@ def project_version():
 
 if __name__ == "__main__":
     try:
-        validate_contract(sys.argv[1], project_version(), (ROOT / "README.md").read_text(encoding="utf-8"),
-                          (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
-    except (IndexError, ValueError) as error:
+        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--notes"):
+            raise ValueError("Usage: python3 scripts/validate_release.py <tag> [--notes]")
+        notes = validate_source(sys.argv[1])
+    except ValueError as error:
         raise SystemExit(str(error)) from error
-    print("Release contract passed")
+    print(notes if len(sys.argv) == 3 else "Release contract passed")

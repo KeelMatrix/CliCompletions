@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+User-facing changes for KeelMatrix.CliCompletions.
+
+## [Unreleased]
+
+## [0.1.0] - Planned
 
 ### Added
 

@@ -1,37 +1,83 @@
 """Exercise the publication gate against finalized and incomplete release fixtures."""
 
+from datetime import date, timedelta
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from validate_release import README_MARKERS, validate_contract, validate_readme
+import validate_release as release
+
+
+VERSION = "0.1.0"
+TAG = "v" + VERSION
+README = "## Install\ndotnet tool install KeelMatrix.CliCompletions --version 0.1.0\n"
+NOTES = "### Added\n\n- Generate a completion file."
+CHANGELOG = f"## [0.1.0] - 2026-01-01\n\n{NOTES}\n"
 
 
 class ReleaseContractTests(unittest.TestCase):
-    def test_finalized_release_and_negative_controls(self):
-        readme = "## Install\ndotnet tool install KeelMatrix.CliCompletions --version 0.1.0\n"
-        changelog = "## 0.1.0 - 2026-01-01\n\n### Added\n\n- Generate a completion file.\n"
-        validate_contract("v0.1.0", "0.1.0", readme, changelog)
-        for marker in README_MARKERS:
-            with self.subTest(marker=marker), self.assertRaises(ValueError):
-                validate_contract("v0.1.0", "0.1.0", readme + marker, changelog)
-            with self.assertRaises(ValueError):
-                validate_readme(readme + marker, "0.1.0", finalized=True)
-        for invalid in (
-            changelog.replace("0.1.0 - 2026-01-01", "Unreleased"),
-            changelog.replace("0.1.0 - 2026-01-01", "0.1.0 - Planned"),
-            changelog.replace("2026-01-01", "2026-02-31"),
-            changelog.replace("0.1.0 -", "0.1.1 -"),
-            changelog.replace("Generate", "Previously, the tool would generate"),
-            changelog.replace("Added", "Fixed"),
+    def test_single_finalized_version_supplies_the_notes(self):
+        other = "## [Unreleased]\n\n- A later change.\n\n## [0.1.01] - Planned\n\n"
+        self.assertEqual(release.validate_contract(TAG, VERSION, README, other + CHANGELOG), NOTES)
+
+    def test_each_conflicting_target_is_rejected_in_either_order(self):
+        for other in ("## [0.1.0] - Planned", "## 0.1.0 - Planned", "## [0.1.0]",
+                      "  ##\t[0.1.0] - Unreleased", "## [Unreleased] - 0.1.0",
+                      "## [0.1.0] - 2026-01-01"):
+            for changelog in (f"{other}\n\n{CHANGELOG}", f"{CHANGELOG}\n{other}\n"):
+                with self.subTest(changelog=changelog), self.assertRaisesRegex(ValueError, "exactly one"):
+                    release.validate_contract(TAG, VERSION, README, changelog)
+
+    def test_release_rejects_invalid_identity_date_or_notes(self):
+        tomorrow = (date.today() + timedelta(days=1)).isoformat()
+        for changelog in (
+            CHANGELOG.replace("[0.1.0] - 2026-01-01", "[Unreleased]"),
+            CHANGELOG.replace("2026-01-01", "Planned"),
+            CHANGELOG.replace("2026-01-01", "2026-02-31"),
+            CHANGELOG.replace("2026-01-01", tomorrow),
+            CHANGELOG.replace("[0.1.0]", "0.1.0"),
+            CHANGELOG.replace("[0.1.0]", "[0.1.1]"),
+            CHANGELOG.replace("Generate", "Previously, the tool would generate"),
+            CHANGELOG.replace("Added", "Fixed"),
         ):
-            with self.subTest(changelog=invalid), self.assertRaises(ValueError):
-                validate_contract("v0.1.0", "0.1.0", readme, invalid)
+            with self.subTest(changelog=changelog), self.assertRaises(ValueError):
+                release.validate_contract(TAG, VERSION, README, changelog)
+        for tag in ("v0.1.1", "0.1.0", "v0.01.0", "v0.1.0-rc"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                release.validate_contract(tag, VERSION, README, CHANGELOG)
         with self.assertRaises(ValueError):
-            validate_contract("v0.1.1", "0.1.0", readme, changelog)
-        with self.assertRaises(ValueError):
-            validate_contract("v0.1.0", "0.1.0", readme.replace("0.1.0", "0.1.1"), changelog)
+            release.validate_contract(TAG, "0.1.1", README, CHANGELOG)
+
+    def test_root_and_pack_input_independently_enforce_version_and_release_markers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project_readme = root / "src" / "README.md"
+            project_readme.parent.mkdir()
+            root_readme = root / "README.md"
+            changelog = root / "CHANGELOG.md"
+            changelog.write_text(CHANGELOG)
+            with patch.multiple(release, ROOT=root, PACKAGE_README=project_readme), \
+                    patch.object(release, "project_version", return_value=VERSION):
+                root_readme.write_text(README)
+                project_readme.write_text(README)
+                self.assertEqual(release.validate_source(TAG), NOTES)
+                for readme in (root_readme, project_readme):
+                    for defect in (*(README + marker for marker in release.README_MARKERS),
+                                   README.replace(VERSION, "0.1.1")):
+                        readme.write_text(defect)
+                        with self.subTest(path=readme, defect=defect), self.assertRaises(ValueError):
+                            release.validate_source(TAG)
+                        readme.write_text(README)
+                for readme in (root_readme, project_readme):
+                    readme.write_text(README.replace("## Install", "## Installation (Coming Soon)") + "\n"
+                                      + "\n".join(release.README_MARKERS[:2]))
+                changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"))
+                self.assertIsNone(release.validate_source())
+                with self.assertRaises(ValueError):
+                    release.validate_source(TAG)
 
 
 if __name__ == "__main__":

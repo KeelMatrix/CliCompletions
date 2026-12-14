@@ -4,17 +4,23 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      package_validation:
+        description: Package validation mode
+        type: choice
+        default: official
+        options: [official, pre-icon]
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ inputs.package_validation == 'pre-icon' && 'pre-icon' || 'official' }}
   cancel-in-progress: true
 
 jobs:
   validate:
-    name: Debian 13 / Bash 5.2
+    name: Debian 13 / Bash 5.2${{ inputs.package_validation == 'pre-icon' && ' (pre-icon)' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -26,4 +32,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Validate Debian 13 package and consumer
-        run: bash scripts/workflow.sh
+        env:
+          PACKAGE_VALIDATION: ${{ inputs.package_validation }}
+        run: |
+          set -euo pipefail
+          case "$PACKAGE_VALIDATION" in
+            ""|official) bash scripts/workflow.sh ;;
+            pre-icon)
+              if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_REF" != refs/heads/main ]]; then
+                printf '%s\n' 'Pre-icon validation requires a manual run on main.' >&2
+                exit 2
+              fi
+              bash scripts/workflow.sh --pre-icon
+              ;;
+            *) printf '%s\n' 'Unknown package validation mode.' >&2; exit 2 ;;
+          esac

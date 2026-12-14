@@ -3,7 +3,7 @@
 __KM_FUNCTION__() {
     COMPREPLY=()
     local root="$1" current="$2" word candidate
-    local remaining="${COMP_LINE-}" previous remaining_available=0 glued=0
+    local remaining="${COMP_LINE-}" suffix has_line=0 glued=0
     local state=0 enter=1 index=0 pending=0 last_option=0
     local -a child_names=() option_names=() choices=()
     local -A children=() options=()
@@ -20,10 +20,16 @@ __KM_FUNCTION__() {
         return 0
     fi
 
-    # With Bash's default word breaks, --name=value splits at the equals sign.
-    # Consult the original line to distinguish that split from a spaced value.
+    # Readline replaces the prefix at the cursor and retains the rest of the word.
+    # Bash gives COMP_POINT in characters and COMP_LINE for the active simple command.
     if [[ -n $remaining ]]; then
-        remaining_available=1
+        has_line=1
+        suffix="${remaining:COMP_POINT}"
+        case "$suffix" in
+            ""|[[:blank:]\;\&\|\(\)\<\>]*|$'\n'*) ;;
+            *) return 0 ;;
+        esac
+        remaining="${remaining:0:COMP_POINT}"
     fi
     while (( index <= COMP_CWORD )); do
         if (( enter )); then
@@ -36,26 +42,28 @@ __KM_NODES__
 
         word="${COMP_WORDS[index]-}"
         glued=0
-        if (( remaining_available )); then
-            previous="$remaining"
+        # Bash splits =, : and @ even when they touch an option spelling.
+        # Compare the raw words with the line to distinguish those fragments from
+        # separately typed values. Decline if a prior word cannot be matched.
+        if (( has_line )); then
+            if [[ $remaining != [[:blank:]]* ]]; then
+                glued=1
+            fi
             while [[ $remaining == [[:blank:]]* ]]; do
                 remaining="${remaining:1}"
             done
-            if [ "$remaining" = "$previous" ]; then
-                glued=1
-            fi
-            if [[ -n $word && $remaining == "$word"* ]]; then
-                remaining="${remaining:${#word}}"
-            else
-                remaining_available=0
-            fi
         fi
-
-        if (( index > 0 && last_option && glued )) && [[ $word == =* ]]; then
+        if (( last_option && glued )) && [[ $word == [=:@]* ]]; then
             return 0
         fi
         if (( index == COMP_CWORD )); then
             break
+        fi
+        if (( has_line )); then
+            if [[ -z $word || $remaining != "$word"* ]]; then
+                return 0
+            fi
+            remaining="${remaining:${#word}}"
         fi
         (( index += 1 ))
         if (( index == 1 )); then

@@ -36,7 +36,10 @@ python3 scripts/inspect_package.py "$package_dir" "${inspect_args[@]}"
 EOF
     dotnet new tool-manifest
     dotnet tool install KeelMatrix.CliCompletions --version "$version" --configfile NuGet.config
-    [[ "$(dotnet tool run km-completions -- --version)" == "$version" ]]
+    installed_version=$(dotnet tool run km-completions -- --version)
+    [[ "$installed_version" == "$version" ]]
+    help=$(dotnet tool run km-completions -- --help)
+    [[ "$help" == *'--profile spectre-scalar-v1'* && "$help" == *'--diagnostics text|json'* ]]
     mkdir bin
     ln -s "$sample" bin/yourapp
     export PATH="$PWD/bin:$PATH"

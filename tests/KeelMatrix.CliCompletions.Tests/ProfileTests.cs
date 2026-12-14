@@ -80,6 +80,22 @@ public sealed class ProfileTests
         Assert.Equal(Code.Limit, Assert.Throws<Diagnostic>(() => Parse(NestedArrays(97))).Code);
     }
 
+    [Theory]
+    [InlineData("""{"opencli":"\uD800","command":{"name":"app"}}""", "/opencli")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"\uD800"}}""", "/command/name")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","aliases":["\uD800"]}}""", "/command/aliases/0")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","description":"\uD800"}}""", "/command/description")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","metadata":[{"value":"\uD800"}]}}""", "/command/metadata/0/value")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","options":[{"name":"--format","arguments":[{"arity":{"minimum":1,"maximum":1},"acceptedValues":["\uD800"]}]}]}}""", "/command/options/0/arguments/0/acceptedValues/0")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","\uD800":null}}""", "/command")]
+    [InlineData("""{"opencli":"0.1-draft","command":[""", null)]
+    public void InvalidJsonReportsOnlyKnownLocations(string json, string? expectedLocation)
+    {
+        var error = Assert.Throws<Diagnostic>(() => Parse(json));
+        Assert.Equal(Code.Json, error.Code);
+        Assert.Equal(expectedLocation, error.Pointer);
+    }
+
     [Fact]
     public void ChecksCommandAndOptionExpansionLimits()
     {

@@ -15,7 +15,7 @@ internal enum Code
     Cancelled,
 }
 
-internal sealed class Diagnostic(Code code, string? pointer = null) : Exception
+internal sealed class Diagnostic(Code code, string? pointer = null, string? guidance = null) : Exception
 {
     internal Code Code { get; } = code;
     internal string? Pointer { get; } = pointer;
@@ -45,7 +45,7 @@ internal sealed class Diagnostic(Code code, string? pointer = null) : Exception
 
         var message = Code switch
         {
-            Code.Usage => "Invalid arguments. Run km-completions --help.",
+            Code.Usage => $"{guidance} Run km-completions --help.",
             Code.Json => "Invalid JSON or UTF-8.",
             Code.Version => "Unsupported OpenCLI version.",
             Code.Profile => "Input is outside the spectre-scalar-v1 profile.",

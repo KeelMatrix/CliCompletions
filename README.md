@@ -32,13 +32,13 @@ The script registers the exported root executable and its explicit root aliases.
 
 Branch options remain available in descendants, including when Spectre exports `recursive: false`. Hidden options are consumed without being suggested. Hidden commands and their descendants yield no suggestions. Completed leaf positionals are opaque and receive no suggestions themselves. Unknown completed branches and options stop suggestions. `--` ends completion suggestions. Case-sensitive matching follows Spectre's default `CaseSensitivity.All`. The profile selection is an explicit contract with the app's maintainer.
 
-Use Bash's default word breaks and an unquoted current token. Before a subcommand, quote completed option values containing `:`, `=`, or `@`. For example, type `yourapp repo --target 'https://example.test/a' a` before pressing Tab. Unquoted forms can yield no suggestions. Completion inside an unfinished quoted token is outside the supported context.
+Use Bash's default word breaks and place the cursor at the end of an unquoted word. Use a space between an option and its value. Attached spellings using `=`, `:`, or `@` stop suggestions. Before a subcommand, quote completed option values containing `:`, `=`, or `@`. For example, type `yourapp repo --target 'https://example.test/a' a` before pressing Tab. Unquoted forms can yield no suggestions. Completion inside an unfinished quoted token is outside the supported context.
 
 The tool suggests finite choices only when the saved option argument provides `acceptedValues`. Missing and null choices are empty. The Spectre exporter does not infer enum choices. The [profile reference](https://github.com/KeelMatrix/CliCompletions/blob/main/docs/spectre-scalar-v1.md) lists the accepted fields, spelling rules, and limits.
 
 ## Errors and output
 
-Errors are written to stderr. `--diagnostics json` emits one object with `schemaVersion`, `status`, `code`, and `jsonPointer`. Text is the default. For example, an option with arity 0..1 fails with `CC_PROFILE`, exit 2, and a pointer to the option argument's arity. The previous output remains intact.
+Errors are written to stderr. `--diagnostics json` emits one object with `schemaVersion`, `status`, `code`, and `jsonPointer`. Text is the default and gives specific guidance for argument errors. For example, an option with arity 0..1 fails with `CC_PROFILE`, exit 2, and a pointer to the option argument's arity. The previous output remains intact.
 
 | Exit | Meaning |
 | --- | --- |
@@ -48,8 +48,8 @@ Errors are written to stderr. `--diagnostics json` emits one object with `schema
 | 4 | Input/output error or destination conflict |
 | 130 | Cancelled before commit |
 
-Generation reads and validates the entire input before it touches the destination. Use regular local files and an existing output directory. Input and output paths must differ. The tool refuses output symlinks and requires `--force` to replace a regular file. A successful rename installs the whole script on ordinary local filesystems. See the [file and diagnostic contract](docs/spectre-scalar-v1.md#files-and-diagnostics).
+Generation reads and validates the entire input before it touches the destination. Use regular local files and an existing output directory. Linux resolves path components in filesystem order, including symlinks followed by parent traversal. Input and output must refer to different files. The tool refuses output symlinks and requires `--force` to replace a regular file. A successful rename installs the whole script on ordinary local filesystems. See the [file and diagnostic contract](docs/spectre-scalar-v1.md#files-and-diagnostics).
 
 ## Privacy and security
 
-Successful generation can request anonymous activation and heartbeat through KeelMatrix.Telemetry. Set `KEELMATRIX_NO_TELEMETRY=1` to opt out. See [privacy](https://github.com/KeelMatrix/CliCompletions/blob/main/PRIVACY.md) and [security reporting](https://github.com/KeelMatrix/CliCompletions/blob/main/SECURITY.md).
+After a successful commit, KeelMatrix.Telemetry can store local delivery state and send usage events over HTTPS. Set `KEELMATRIX_NO_TELEMETRY=1` to opt out. See [privacy](https://github.com/KeelMatrix/CliCompletions/blob/main/PRIVACY.md) and [security reporting](https://github.com/KeelMatrix/CliCompletions/blob/main/SECURITY.md).

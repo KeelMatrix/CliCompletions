@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      notes: ${{ steps.tag.outputs.notes }}
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -33,7 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           git merge-base --is-ancestor HEAD origin/main
-          python3 scripts/validate_release.py "$RELEASE_TAG"
+          notes=$(python3 scripts/validate_release.py "$RELEASE_TAG" --notes | base64 -w0)
+          printf 'notes=%s\n' "$notes" >> "$GITHUB_OUTPUT"
           printf 'version=%s\n' "${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
       - name: Validate tagged package and consumer
         env:
@@ -85,8 +87,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_NOTES_BASE64: ${{ needs.prepare.outputs.notes }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+          set -euo pipefail
+          printf '%s' "$RELEASE_NOTES_BASE64" | base64 --decode > "$RUNNER_TEMP/release-notes.md"
+          gh release create "$RELEASE_TAG" --verify-tag --notes-file "$RUNNER_TEMP/release-notes.md" \
             "artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION.nupkg" \
             "artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION.snupkg"

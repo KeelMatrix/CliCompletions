@@ -21,8 +21,9 @@ internal static class Program
         case-sensitive names, flags, and scalar values. Source the result in
         GNU Bash 5.2 on Debian 13 Linux x64. Invoke the target by its exported
         executable name or an explicit root alias. Use the default Bash word
-        breaks and an unquoted current token. Quote completed option values
-        containing ':', '=' or '@' before a subcommand.
+        breaks and place the cursor at the end of an unquoted word. Separate options
+        from their values. Before a subcommand, quote completed option values
+        containing ':', '=' or '@'.
 
         --force              Replace an existing regular output file.
         --diagnostics MODE   Write error diagnostics as text (default) or JSON.
@@ -75,11 +76,11 @@ internal static class Program
         try
         {
             var (input, output, force) = Parse(args);
-            var paths = LocalFiles.Resolve(input, output);
-            var (bytes, identity) = LocalFiles.Read(paths.Input, cancellationToken);
+            LocalFiles.ValidatePaths(input, output);
+            var (bytes, identity) = LocalFiles.Read(input, cancellationToken);
             var model = OpenCli.Read(bytes, cancellationToken);
             var script = BashEmitter.Generate(model, cancellationToken);
-            LocalFiles.Commit(paths.Output, script, force, identity, beforeCommit: null, cancellationToken);
+            LocalFiles.Commit(output, script, force, identity, beforeCommit: null, cancellationToken);
         }
         catch (Diagnostic diagnostic)
         {
@@ -104,34 +105,54 @@ internal static class Program
     {
         if (args.Length == 0 || args[0] != "generate")
         {
-            throw new Diagnostic(Code.Usage);
+            throw Usage("Expected the generate command.");
         }
 
         var flags = new Dictionary<string, string?>(StringComparer.Ordinal);
         for (var index = 1; index < args.Length; index++)
         {
             var key = args[index];
-            if (key == "--force" && flags.TryAdd(key, null))
+            if (key is not ("--force" or "--input" or "--output" or "--profile" or "--diagnostics"))
             {
+                throw Usage(key is "--help" or "--version"
+                    ? "Use help or version without generation options."
+                    : "Unrecognized generation option or argument.");
+            }
+            if (flags.ContainsKey(key))
+            {
+                throw Usage($"Specify {key} only once.");
+            }
+            if (key == "--force")
+            {
+                flags.Add(key, null);
                 continue;
             }
-            if (key is not ("--input" or "--output" or "--profile" or "--diagnostics")
-                || ++index >= args.Length || args[index].Length == 0
-                || args[index].StartsWith("--", StringComparison.Ordinal)
-                || !flags.TryAdd(key, args[index]))
+            if (++index == args.Length || args[index].Length == 0 || args[index].StartsWith("--", StringComparison.Ordinal))
             {
-                throw new Diagnostic(Code.Usage);
+                throw Usage($"Supply a value for {key}.");
             }
+            flags.Add(key, args[index]);
         }
 
-        if (!flags.TryGetValue("--input", out var input) || !flags.TryGetValue("--output", out var output)
-            || flags.GetValueOrDefault("--profile") != Profile
-            || flags.GetValueOrDefault("--diagnostics") is not (null or "text" or "json"))
+        foreach (var key in new[] { "--input", "--output", "--profile" })
         {
-            throw new Diagnostic(Code.Usage);
+            if (!flags.ContainsKey(key))
+            {
+                throw Usage($"Supply the required {key} option.");
+            }
         }
-        return (input!, output!, flags.ContainsKey("--force"));
+        if (flags["--profile"] != Profile)
+        {
+            throw Usage($"Use {Profile} for --profile.");
+        }
+        if (flags.GetValueOrDefault("--diagnostics") is not (null or "text" or "json"))
+        {
+            throw Usage("Use text or json for --diagnostics.");
+        }
+        return (flags["--input"]!, flags["--output"]!, flags.ContainsKey("--force"));
     }
+
+    private static Diagnostic Usage(string guidance) => new(Code.Usage, guidance: guidance);
 
     private static int Report(Diagnostic diagnostic, TextWriter stderr, bool json)
     {

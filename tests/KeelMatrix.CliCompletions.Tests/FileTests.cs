@@ -113,6 +113,31 @@ public sealed class FileTests : IDisposable
         NoOwnedTemps();
     }
 
+    [Theory]
+    [InlineData("", "Expected the generate command.")]
+    [InlineData("generate --private-value", "Unrecognized generation option or argument.")]
+    [InlineData("generate --help --force", "Use help or version without generation options.")]
+    [InlineData("generate --input", "Supply a value for --input.")]
+    [InlineData("generate --input secret --input secret", "Specify --input only once.")]
+    [InlineData("generate --force --force", "Specify --force only once.")]
+    [InlineData("generate", "Supply the required --input option.")]
+    [InlineData("generate --input secret", "Supply the required --output option.")]
+    [InlineData("generate --input secret --output secret", "Supply the required --profile option.")]
+    [InlineData("generate --input secret --output secret --profile secret", "Use spectre-scalar-v1 for --profile.")]
+    [InlineData("generate --input secret --output secret --profile spectre-scalar-v1 --diagnostics secret", "Use text or json for --diagnostics.")]
+    public void UsageGuidanceUsesOnlySafeArguments(string command, string expected)
+    {
+        var args = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        using var stdout = new StringWriter(CultureInfo.InvariantCulture);
+        using var stderr = new StringWriter(CultureInfo.InvariantCulture);
+        var exit = Program.Run(args, stdout, stderr, () => throw new InvalidOperationException(), CancellationToken.None);
+        Assert.Equal(2, exit);
+        Assert.Equal("", stdout.ToString());
+        Assert.StartsWith($"CC_USAGE {expected}", stderr.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", stderr.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("--private-value", stderr.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BeforeCommitFailureOwnsOnlyItsTemporaryFile()
     {

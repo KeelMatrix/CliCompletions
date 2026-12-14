@@ -5,21 +5,16 @@ namespace KeelMatrix.CliCompletions;
 
 internal static class LocalFiles
 {
-    internal static (string Input, string Output) Resolve(string input, string output)
+    internal static void ValidatePaths(string input, string output)
     {
-        if (!OperatingSystem.IsLinux() || input.Contains("://", StringComparison.Ordinal)
-            || output.Contains("://", StringComparison.Ordinal))
+        if (!OperatingSystem.IsLinux() || !IsLocalPath(input) || !IsLocalPath(output) || input == output)
         {
             throw new Diagnostic(Code.Io);
         }
-
-        var paths = (Input: Path.GetFullPath(input), Output: Path.GetFullPath(output));
-        if (StringComparer.Ordinal.Equals(paths.Input, paths.Output))
-        {
-            throw new Diagnostic(Code.Io);
-        }
-        return paths;
     }
+
+    private static bool IsLocalPath(string path) =>
+        !path.Contains("://", StringComparison.Ordinal) && !path.Contains('\0');
 
     internal static (ReadOnlyMemory<byte> Bytes, FileIdentity Identity) Read(string path, CancellationToken cancellationToken)
     {
@@ -59,26 +54,20 @@ internal static class LocalFiles
             throw new Diagnostic(Code.Io);
         }
 
-        var parent = Path.GetDirectoryName(path);
-        if (parent is null || !Directory.Exists(parent))
-        {
-            throw new Diagnostic(Code.Io);
-        }
-        LinuxFile.CheckDestination(path, force, input);
+        // Keep Linux component resolution intact and use the same directory for every output operation.
+        var separator = path.LastIndexOf('/');
+        var parent = separator < 0 ? "." : path[..(separator + 1)];
+        var name = path[(separator + 1)..];
+        using var directory = LinuxFile.OpenDirectory(parent);
+        LinuxFile.CheckDestination(directory, name, force, input);
 
-        var temporary = Path.Combine(parent, $".km-completions-{Guid.NewGuid():N}.tmp");
-        var owned = false;
+        var temporary = $".km-completions-{Guid.NewGuid():N}.tmp";
+        using var handle = LinuxFile.CreateTemporary(directory, temporary);
+        var committed = false;
         try
         {
-            using (var file = new FileStream(temporary, new FileStreamOptions
+            using (var file = new FileStream(handle, FileAccess.Write))
             {
-                Mode = FileMode.CreateNew,
-                Access = FileAccess.Write,
-                Share = FileShare.None,
-                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-            }))
-            {
-                owned = true;
                 for (var offset = 0; offset < script.Length;)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -88,23 +77,16 @@ internal static class LocalFiles
                 }
             }
             beforeCommit?.Invoke();
-            LinuxFile.CheckDestination(path, force, input);
+            LinuxFile.CheckDestination(directory, name, force, input);
             cancellationToken.ThrowIfCancellationRequested();
-            LinuxFile.Rename(temporary, path, force);
-            owned = false;
+            LinuxFile.Rename(directory, temporary, name, force);
+            committed = true;
         }
         finally
         {
-            if (owned)
+            if (!committed)
             {
-                try
-                {
-                    File.Delete(temporary);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    // Preserve the original failure if the caller removed directory access.
-                }
+                LinuxFile.RemoveTemporary(directory, temporary);
             }
         }
     }
@@ -117,6 +99,12 @@ internal static partial class LinuxFile
     private const int CurrentDirectory = -100;
     private const int NoFollow = 0x100;
     private const int EmptyPath = 0x1000;
+    private const int WriteOnly = 1;
+    private const int Create = 0x40;
+    private const int Exclusive = 0x80;
+    private const int Directory = 0x10000;
+    private const int PathOnly = 0x200000;
+    private const uint OwnerReadWrite = 0x180;
     private const int NonBlocking = 0x800;
     private const int CloseOnExec = 0x80000;
     private const uint TypeMask = 1;
@@ -159,11 +147,31 @@ internal static partial class LinuxFile
         }
     }
 
-    internal static void CheckDestination(string path, bool force, FileIdentity? input)
+    internal static SafeFileHandle OpenDirectory(string path)
     {
-        if (Statx(CurrentDirectory, path, NoFollow, RequestedFields, out var status) == 0)
+        var descriptor = Open(path, Directory | PathOnly | CloseOnExec);
+        return AsHandle(descriptor);
+    }
+
+    internal static SafeFileHandle CreateTemporary(SafeFileHandle directory, string name) =>
+        AsHandle(OpenAt(directory, name, WriteOnly | Create | Exclusive | CloseOnExec, OwnerReadWrite));
+
+    private static SafeFileHandle AsHandle(int descriptor) =>
+        descriptor < 0 ? throw new Diagnostic(Code.Io) : new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+
+    internal static void CheckDestination(SafeFileHandle directory, string path, bool force, FileIdentity? input)
+    {
+        if (path is "" or "." or "..")
         {
-            if (!status.IsRegular || status.Identity == input)
+            throw new Diagnostic(Code.Io);
+        }
+        if (StatxAt(directory, path, NoFollow, RequestedFields, out var status) == 0)
+        {
+            if (!status.IsRegular)
+            {
+                throw new Diagnostic(Code.Io);
+            }
+            if (status.Identity == input)
             {
                 throw new Diagnostic(Code.Io);
             }
@@ -178,13 +186,16 @@ internal static partial class LinuxFile
         }
     }
 
-    internal static void Rename(string temporary, string path, bool force)
+    internal static void Rename(SafeFileHandle directory, string temporary, string path, bool force)
     {
-        if (RenameAt2(CurrentDirectory, temporary, CurrentDirectory, path, force ? 0 : NoReplace) != 0)
+        if (RenameAt2(directory, temporary, directory, path, force ? 0 : NoReplace) != 0)
         {
             throw new Diagnostic(!force && Marshal.GetLastPInvokeError() == AlreadyExists ? Code.Exists : Code.Io);
         }
     }
+
+    // Preserve the original failure if the directory no longer permits cleanup.
+    internal static void RemoveTemporary(SafeFileHandle directory, string name) => _ = UnlinkAt(directory, name, 0);
 
     // Linux statx uses a fixed 256-byte structure with architecture-independent offsets.
     [StructLayout(LayoutKind.Explicit, Size = 256)]
@@ -212,8 +223,17 @@ internal static partial class LinuxFile
     [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int Statx(int directory, string path, int flags, uint mask, out Stat status);
 
+    [LibraryImport("libc", EntryPoint = "openat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int OpenAt(SafeFileHandle directory, string path, int flags, uint mode);
+
+    [LibraryImport("libc", EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int StatxAt(SafeFileHandle directory, string path, int flags, uint mask, out Stat status);
+
+    [LibraryImport("libc", EntryPoint = "unlinkat", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int UnlinkAt(SafeFileHandle directory, string path, int flags);
+
     [LibraryImport("libc", EntryPoint = "renameat2", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int RenameAt2(
-        int fromDirectory, string from,
-        int toDirectory, string to, uint flags);
+        SafeFileHandle fromDirectory, string from,
+        SafeFileHandle toDirectory, string to, uint flags);
 }
