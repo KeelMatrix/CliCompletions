@@ -33,6 +33,12 @@ PNG_COLOURS = {
     4: (2, {8, 16}),
     6: (4, {8, 16}),
 }
+# Optional metadata for static exports, grouped by its position in PNG 3.
+PNG_BEFORE_PALETTE = {b"cHRM", b"gAMA", b"sBIT", b"sRGB"}
+PNG_AFTER_PALETTE = {b"bKGD", b"tRNS"}
+PNG_SINGLETONS = PNG_BEFORE_PALETTE | PNG_AFTER_PALETTE | {b"pHYs"}
+PNG_UINT_MAX = (1 << 31) - 1
+SRGB_CHROMATICITIES = (31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
 ADAM7 = (
     (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
     (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2),
@@ -100,6 +106,43 @@ def check_png_raster(compressed, width, height, bits_per_pixel, interlace):
         offset = end
 
 
+def check_png_text(payload):
+    keyword, separator, value = payload.partition(b"\0")
+    require(separator and re.fullmatch(rb"[\x21-\x7e\xa1-\xff]+(?: [\x21-\x7e\xa1-\xff]+)*", keyword)
+            and len(keyword) <= 79 and re.fullmatch(rb"[\n\x20-\x7e\xa0-\xff]*", value),
+            "Package icon has invalid PNG tEXt metadata")
+
+
+def check_png_metadata(kind, payload, colour, depth, palette_size):
+    if kind == b"gAMA":
+        valid = len(payload) == 4 and 0 < int.from_bytes(payload, "big") <= PNG_UINT_MAX
+    elif kind == b"cHRM":
+        valid = len(payload) == 32 and all(x + y <= 100_000 for x, y in struct.iter_unpack(">II", payload))
+    elif kind == b"sRGB":
+        valid = len(payload) == 1 and payload[0] <= 3
+    elif kind == b"sBIT":
+        # An indexed palette has three 8-bit samples per entry.
+        count, maximum = (3, 8) if colour == 3 else (PNG_COLOURS[colour][0], depth)
+        valid = len(payload) == count and all(0 < sample <= maximum for sample in payload)
+    elif kind == b"pHYs":
+        valid = (len(payload) == 9 and payload[8] <= 1
+                 and all(value <= PNG_UINT_MAX for value in struct.unpack(">II", payload[:8])))
+    elif kind == b"tRNS" and colour in (4, 6):
+        valid = False
+    elif colour == 3:
+        if kind == b"tRNS":
+            valid = 1 <= len(payload) <= palette_size
+        else:
+            valid = len(payload) == 1 and payload[0] < palette_size
+    else:
+        # bKGD and tRNS store one grayscale sample or three RGB samples,
+        # without alpha. Require the unused high bits to be zero.
+        count = 1 if colour in (0, 4) else 3
+        valid = (len(payload) == 2 * count
+                 and all(sample < 2 ** depth for (sample,) in struct.iter_unpack(">H", payload)))
+    require(valid, f"Package icon has invalid PNG {kind.decode('ascii')} metadata")
+
+
 def check_png_structure(data):
     chunks = png_chunks(data)
     kind, header = next(chunks)
@@ -114,6 +157,7 @@ def check_png_structure(data):
     seen_idat = False
     closed_idat = False
     palette_size = 0
+    metadata = {}
     for kind, payload in chunks:
         if kind == b"IDAT":
             require(not closed_idat, "Package icon PNG image data chunks must be consecutive")
@@ -123,13 +167,23 @@ def check_png_structure(data):
         closed_idat = seen_idat
         if kind == b"PLTE":
             require(not seen_idat and not palette_size and colour not in (0, 4)
+                    and PNG_AFTER_PALETTE.isdisjoint(metadata)
                     and 0 < len(payload) <= 768 and len(payload) % 3 == 0,
                     "Package icon contains an invalid PNG palette")
             palette_size = len(payload) // 3
+        elif kind == b"tEXt":
+            check_png_text(payload)
         elif kind != b"IEND":
-            require(kind[0] in range(ord("a"), ord("z") + 1) and kind not in {b"acTL", b"fcTL", b"fdAT"},
-                    "Package icon must be a static PNG with supported critical chunks")
+            require(kind in PNG_SINGLETONS, f"Unsupported package icon PNG chunk {kind.decode('ascii')}")
+            require(not seen_idat and kind not in metadata and (not palette_size or kind not in PNG_BEFORE_PALETTE),
+                    f"Package icon has a duplicate or misplaced PNG {kind.decode('ascii')} chunk")
+            check_png_metadata(kind, payload, colour, depth, palette_size)
+            metadata[kind] = payload
 
+    if b"sRGB" in metadata:
+        require((b"gAMA" not in metadata or metadata[b"gAMA"] == struct.pack(">I", 45455))
+                and (b"cHRM" not in metadata or metadata[b"cHRM"] == struct.pack(">8I", *SRGB_CHROMATICITIES)),
+                "Package icon PNG gamma and chromaticities must agree with sRGB")
     require(seen_idat and (colour != 3 or 0 < palette_size <= 2 ** depth),
             "Package icon is missing PNG image data or a valid indexed palette")
     channels, _ = PNG_COLOURS[colour]

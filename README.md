@@ -14,11 +14,18 @@ Generate a self-contained Bash completion file from a saved Spectre OpenCLI expo
 
 ## Installation (Coming Soon)
 
-In a directory for the target app, create a local tool manifest if you do not already have one. This example assumes your app is on PATH as `yourapp` and exports that exact executable name.
+In a directory for the target app, create a local tool manifest if you do not already have one.
 
 ```bash
 dotnet new tool-manifest
 dotnet tool install KeelMatrix.CliCompletions --version 0.1.0
+```
+
+## Quick start
+
+Run these commands from the directory with the tool manifest. The example assumes your app is on PATH as `yourapp` and exports that exact executable name.
+
+```bash
 yourapp cli opencli > app.opencli.json
 dotnet tool run km-completions -- generate --input app.opencli.json --output app.bash --profile spectre-scalar-v1
 source ./app.bash

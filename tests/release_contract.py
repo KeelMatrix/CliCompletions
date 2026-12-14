@@ -1,22 +1,74 @@
 """Exercise the publication gate against finalized and incomplete release fixtures."""
 
+from base64 import b64decode
 from datetime import date, timedelta
+from io import BytesIO
+import os
 from pathlib import Path
+from shutil import copyfile
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import inspect_package as package
 import validate_release as release
 
 
 VERSION = "0.1.0"
 TAG = "v" + VERSION
 INSTALL = "dotnet tool install KeelMatrix.CliCompletions --version 0.1.0"
-README = f"## Install\n\nInstall the tool from NuGet.\n\n```bash\n{INSTALL}\n```\n"
+MANIFEST = "dotnet new tool-manifest"
+WRONG = INSTALL.replace(VERSION, "0.1.1")
+BLOCK = f"```bash\n{INSTALL}\n```\n"
+README = f"## Install\n\nInstall the tool from NuGet.\n\n{BLOCK}"
 NOTES = "### Added\n\n- Generate a completion file."
 CHANGELOG = f"## [0.1.0] - 2026-01-01\n\n{NOTES}\n"
+
+
+def install_cases():
+    wrong_block = BLOCK.replace(INSTALL, WRONG)
+    yield "single block", README, True
+    yield "CRLF", README.replace("\n", "\r\n"), True
+    yield "bare carriage return", README.replace("\n", "\r"), False
+    yield "manifest first", README.replace(INSTALL, f"{MANIFEST}\n{INSTALL}"), True
+    yield "tilde fence with an indented closer", README.replace("```", "~~~").replace("~~~\n", "   ~~~\n"), True
+    yield "unrelated example", README + f"\n## Examples\n\n{wrong_block}", True
+    yield "literal nested example outside section", f"~~~markdown\n{README}~~~\n\n{README}", True
+    yield "correct then wrong fence", README + f"\nAnother option.\n\n{wrong_block}", False
+    yield "wrong then correct fence", README.replace(INSTALL, WRONG) + f"\n{BLOCK}", False
+    yield "second identical fence", README + f"\n{BLOCK}", False
+    yield "extra shell dialect", README + f"\n{wrong_block.replace('bash', 'sh')}", False
+    yield "duplicate section", README + f"\n## Examples\n\n{README}", False
+    yield "duplicate after indented fence close", README + f"\n~~~text\n   ~~~\n{README}~~~\n", False
+    yield "alternate installation section", README + f"\n## Installation\n\n{wrong_block}", False
+    yield "nested subsection", README + f"\n### Other option\n\n{wrong_block}", False
+    yield "setext heading", README + f"\nInstall\n-------\n\n{wrong_block}", False
+    yield "decorated heading", README + f"\n## **Install** ##\n\n{wrong_block}", False
+    yield "quoted heading", "\n".join(f"> {line}" for line in README.splitlines()), False
+    yield "indented heading", "    " + README.replace("\n", "\n    "), False
+    yield "fenced heading", f"~~~markdown\n{README}~~~\n", False
+    yield "commented heading", f"Prefix <!--\n{README}-->\n", False
+    yield "collapsed heading", f"<details>\n\n{README}\n</details>\n", False
+    yield "only unrelated block", f"## Install\n\n## Examples\n\n{BLOCK}", False
+    yield "unrelated block after wrong version", README.replace(INSTALL, WRONG) + f"\n## Examples\n\n{BLOCK}", False
+    yield "inline alternate command", README + f"\nYou can also run `{WRONG}`.\n", False
+    yield "unclosed Bash fence", README.removesuffix("```\n"), False
+    yield "missing command", README.replace(INSTALL, ""), False
+    yield "missing version", README.replace(f" --version {VERSION}", ""), False
+    yield "wrong version", README.replace(INSTALL, WRONG), False
+    yield "mixed versions in one fence", README.replace(INSTALL, f"{INSTALL}\n{WRONG}"), False
+    yield "extra version argument", README.replace(INSTALL, f"{INSTALL} --version 0.1.1"), False
+    yield "variable version", README.replace(VERSION, '"$VERSION"'), False
+    yield "commented command", README.replace(INSTALL, f"# {INSTALL}"), False
+    yield "here document", README.replace(INSTALL, f"cat <<'EOF'\n{INSTALL}\nEOF"), False
+    yield "manifest after install", README.replace(INSTALL, f"{INSTALL}\n{MANIFEST}"), False
+    yield "duplicate manifest", README.replace(INSTALL, f"{MANIFEST}\n{MANIFEST}\n{INSTALL}"), False
+    for marker in release.README_MARKERS:
+        yield f"release with marker {marker}", README + f"\n{marker}\n", False
 
 
 class ReleaseContractTests(unittest.TestCase):
@@ -70,53 +122,95 @@ class ReleaseContractTests(unittest.TestCase):
                 with self.subTest(changelog=changelog), self.assertRaises(ValueError):
                     release.validate_contract(TAG, VERSION, README, changelog)
 
-    def test_install_heading_and_command_must_be_visible_in_the_same_section(self):
-        release.validate_readme(README.replace("```", "~~~"), VERSION, finalized=True)
-        for readme in (
-            f"~~~markdown\n## Install\n\n{INSTALL}\n~~~\n",
-            f"~~~markdown\n{README}~~~\n",
-            f"<!--\n{README}-->\n",
-            f"<details>\n\n{README}\n</details>\n",
-            f"    ## Install\n    {INSTALL}\n",
-            f"> ## Install\n> {INSTALL}\n",
-            README.replace("Install the tool from NuGet.", "## Examples\n\nInstall the tool from NuGet."),
-            README.replace("bash", "markdown"),
-            README.replace(INSTALL, f"# {INSTALL}"),
-            README.replace(VERSION, "0.1.1") + f"\n## Examples\n\n```bash\n{INSTALL}\n```\n",
-            README.replace(VERSION, "0.1.1") + f"\n```bash\n{INSTALL}\n```\n",
-            README.replace(INSTALL, f"cat <<'EOF'\n{INSTALL}\nEOF"),
-            README.replace("```\n", ""),
-        ):
-            with self.subTest(readme=readme), self.assertRaises(ValueError):
-                release.validate_readme(readme, VERSION, finalized=True)
-
-    def test_root_and_pack_input_independently_enforce_version_and_release_markers(self):
+    def test_release_prepare_checks_both_sources_and_emits_outputs_only_on_success(self):
+        workflow = (release.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = workflow.split("        id: tag\n", 1)[1].split("\n      - ", 1)[0]
+        shell = step.split("        run: |\n", 1)[1]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            project_readme = root / "src" / "README.md"
-            project_readme.parent.mkdir()
-            root_readme = root / "README.md"
+            for source in (release.PROJECT, release.ROOT / "scripts/validate_release.py"):
+                copy = root / source.relative_to(release.ROOT)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copyfile(source, copy)
+            project_readme = root / release.PACKAGE_README.relative_to(release.ROOT)
             changelog = root / "CHANGELOG.md"
-            changelog.write_text(CHANGELOG)
+            output = root / "prepare-output"
+            for args in (("init", "-q"), ("-c", "user.name=Test", "-c", "user.email=test@example.test",
+                         "commit", "-qm", "Release fixture", "--allow-empty"),
+                         ("update-ref", "refs/remotes/origin/main", "HEAD")):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+            def prepare(passes, refusal="README"):
+                output.write_bytes(b"")
+                result = subprocess.run(["bash", "-c", shell], cwd=root, capture_output=True, text=True,
+                                        env={**os.environ, "RELEASE_TAG": TAG, "GITHUB_OUTPUT": output.name})
+                if passes:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(outputs.keys(), {"notes", "version"})
+                    self.assertEqual(outputs["version"], VERSION)
+                    self.assertEqual(b64decode(outputs["notes"]).decode(), NOTES + "\n")
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(refusal, result.stderr)
+                    self.assertEqual(output.read_bytes(), b"")
+                self.assertFalse((root / "artifacts").exists())
+
+            for target in (root / "README.md", project_readme):
+                for name, readme, passes in install_cases():
+                    with self.subTest(surface=str(target.relative_to(root)), case=name):
+                        (root / "README.md").write_text(README, encoding="utf-8")
+                        project_readme.write_text(README, encoding="utf-8")
+                        changelog.write_text(CHANGELOG, encoding="utf-8")
+                        target.write_bytes(readme.encode("utf-8"))
+                        prepare(passes)
+            project_readme.write_text(README, encoding="utf-8")
+            changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"), encoding="utf-8")
+            prepare(False, refusal="changelog")
+
+    def test_packed_readme_uses_same_install_contract_after_byte_comparison(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "README.md"
+            with patch.object(package, "PACKAGE_README", source):
+                for name, readme, passes in install_cases():
+                    with self.subTest(case=name):
+                        data = readme.encode("utf-8")
+                        source.write_bytes(data)
+                        archive_bytes = BytesIO()
+                        with ZipFile(archive_bytes, "w") as archive:
+                            archive.writestr("README.md", data)
+                        with ZipFile(archive_bytes) as archive:
+                            if passes:
+                                package.check_readme(archive, VERSION, finalized=True)
+                                source.write_bytes(data + b"\n")
+                                with self.assertRaisesRegex(SystemExit, "differs"):
+                                    package.check_readme(archive, VERSION, finalized=True)
+                            else:
+                                with self.assertRaises(ValueError):
+                                    package.check_readme(archive, VERSION, finalized=True)
+
+    def test_development_requires_both_readmes_to_match_lifecycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            root_readme = root / "README.md"
+            project_readme = root / "Package-README.md"
+            changelog = root / "CHANGELOG.md"
+            draft = README.replace("## Install", "## Installation (Coming Soon)") + "\n" + "\n".join(release.README_MARKERS[:2])
+            changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"), encoding="utf-8")
             with patch.multiple(release, ROOT=root, PACKAGE_README=project_readme), \
                     patch.object(release, "project_version", return_value=VERSION):
-                root_readme.write_text(README)
-                project_readme.write_text(README)
-                self.assertEqual(release.validate_source(TAG), NOTES)
-                for readme in (root_readme, project_readme):
-                    for defect in (*(README + marker for marker in release.README_MARKERS),
-                                   README.replace(VERSION, "0.1.1")):
-                        readme.write_text(defect)
-                        with self.subTest(path=readme, defect=defect), self.assertRaises(ValueError):
-                            release.validate_source(TAG)
-                        readme.write_text(README)
-                for readme in (root_readme, project_readme):
-                    readme.write_text(README.replace("## Install", "## Installation (Coming Soon)") + "\n"
-                                      + "\n".join(release.README_MARKERS[:2]))
-                changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"))
+                for target in (root_readme, project_readme):
+                    target.write_text(draft, encoding="utf-8")
                 self.assertIsNone(release.validate_source())
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "unreleased markers"):
                     release.validate_source(TAG)
+                for target in (root_readme, project_readme):
+                    for defect in (draft.replace(INSTALL, WRONG), draft + f"\n\n{BLOCK}", README,
+                                   *(draft.replace(marker, "") for marker in release.README_MARKERS[:2])):
+                        with self.subTest(path=target.name, defect=defect), self.assertRaises(ValueError):
+                            target.write_text(defect, encoding="utf-8")
+                            release.validate_source()
+                    target.write_text(draft, encoding="utf-8")
 
 
 if __name__ == "__main__":

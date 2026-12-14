@@ -8,11 +8,18 @@ Generate a Bash completion file for your Spectre.Console.Cli application from a 
 
 ## Installation (Coming Soon)
 
-Use Debian 13 Linux x64, .NET 10, and GNU Bash 5.2. With your Spectre.Console.Cli 0.57.2 application on PATH as `yourapp`, run these commands from the directory where you want to keep the completion file. Create the tool manifest only if the directory does not already have one.
+Use Debian 13 Linux x64, .NET 10, and GNU Bash 5.2. Create the tool manifest in the directory where you want to keep the completion file if you do not already have one.
 
 ```bash
 dotnet new tool-manifest
 dotnet tool install KeelMatrix.CliCompletions --version 0.1.0
+```
+
+## Quick start
+
+With your Spectre.Console.Cli 0.57.2 application on PATH as `yourapp`, run these commands from the directory with the tool manifest.
+
+```bash
 yourapp cli opencli > app.opencli.json
 dotnet tool run km-completions -- generate --input app.opencli.json --output app.bash --profile spectre-scalar-v1
 source ./app.bash

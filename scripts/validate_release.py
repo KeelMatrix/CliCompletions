@@ -15,36 +15,61 @@ README_MARKERS = (
     "Status: Unreleased",
     "Installation (Coming Soon)",
 )
+ATX_HEADING = re.compile(r"(#{1,6}) ([A-Za-z0-9][A-Za-z0-9 .()/-]*)")
+INSTALL_HEADING = re.compile(r"\b(?:install|installation)\b", re.I)
+FENCE = re.compile(r"(`{3,}|~{3,})([^\r\n]*)")
 
 
 def install_block(readme, heading):
-    """Find the first top-level Bash block in the named ATX section."""
+    """Read the whole README using the block grammar described in CONTRIBUTING."""
     in_install = False
-    block = []
+    seen_heading = False
+    block = None
     fence = None
-    for line in readme.replace("\r\n", "\n").split("\n"):
+    readme = readme.replace("\r\n", "\n")
+    if re.search(r"[\x00-\x08\x0b-\x1f\x7f]", readme):
+        raise ValueError("README contains an unsupported control character")
+    for number, line in enumerate(readme.split("\n"), start=1):
         if fence:
             if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*", line):
-                if in_install and shell:
-                    return block
                 fence = None
-            elif in_install and shell:
+            elif in_install and line.strip():
                 block.append(line)
             continue
 
-        # Raw HTML can hide or wrap a section. Keep the install preamble and
-        # section within the repository's ordinary Markdown convention.
-        if re.match(r" {0,3}<", line):
-            break
-        if re.match(r" {0,3}#{1,6}(?:[ \t]|$)", line):
-            if in_install:
-                break
-            in_install = line == heading
-        opener = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if not line.strip():
+            continue
+        title = ATX_HEADING.fullmatch(line.rstrip(" \t"))
+        if title:
+            if INSTALL_HEADING.search(title[2]):
+                if line != heading or seen_heading:
+                    raise ValueError(f"README must have exactly one {heading} heading")
+                seen_heading = True
+                in_install = True
+            elif len(title[1]) <= 2:
+                in_install = False
+            elif in_install:
+                raise ValueError("README installation section cannot contain subheadings")
+            continue
+        opener = FENCE.fullmatch(line)
         if opener and (opener[1][0] != "`" or "`" not in opener[2]):
             fence = opener[1]
-            shell = opener[2].strip() == "bash"
-    raise ValueError("README needs a visible installation heading with a closed Bash block")
+            if in_install:
+                if block is not None or opener[2] != "bash":
+                    raise ValueError("README installation section allows one Bash block")
+                block = []
+            continue
+        # This grammar keeps HTML, indented blocks and other containers from
+        # hiding a heading or supplying a second executable install example.
+        if "<" not in line:
+            if line[0].isalpha() and (not in_install or not any(char in line for char in "`[]")):
+                continue
+            if not in_install and line.startswith(("> ", "|", "![", "`")):
+                continue
+        raise ValueError(f"README line {number} needs top-level headings and plain installation prose")
+    if fence is not None or block is None:
+        raise ValueError("README needs a visible installation heading with a closed Bash block")
+    return block
 
 
 def validate_readme(readme, version, finalized):
@@ -56,13 +81,10 @@ def validate_readme(readme, version, finalized):
 
     heading = "## Install" if finalized else "## Installation (Coming Soon)"
     block = install_block(readme, heading)
-    commands = [line for line in block if line.strip() and not line.lstrip().startswith("#")]
-    install_prefix = f"dotnet tool install {PACKAGE}"
-    install = f"{install_prefix} --version {version}"
-    if commands[:1] == ["dotnet new tool-manifest"]:
-        commands = commands[1:]
-    if commands[:1] != [install] or any(line.startswith(install_prefix) for line in commands[1:]):
-        raise ValueError("README installation block must start with the exact versioned tool install command")
+    install = f"dotnet tool install {PACKAGE} --version {version}"
+    if block not in ([install], ["dotnet new tool-manifest", install]):
+        raise ValueError("README installation block must contain only the exact versioned tool install command "
+                         "and an optional preceding tool manifest command")
 
 
 def version_section(changelog, version):
@@ -119,8 +141,8 @@ def validate_contract(tag, version, readme, changelog):
 
 
 def validate_source(tag=None):
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    package_readme = PACKAGE_README.read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_bytes().decode("utf-8")
+    package_readme = PACKAGE_README.read_bytes().decode("utf-8")
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     version = project_version()
     if tag is None and any(marker in readme for marker in README_MARKERS):

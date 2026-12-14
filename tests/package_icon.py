@@ -32,6 +32,13 @@ def png(*chunks):
     return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(kind, payload) for kind, payload in chunks)
 
 
+def metadata_png(*, colour=6, depth=8, before=(), after=()):
+    channels = (1, None, 3, 1, 2, None, 4)[colour]
+    header = struct.pack(">IIBBBBB", 512, 512, depth, colour, 0, 0, 0)
+    rows = bytes((1 + 64 * channels * depth) * 512)
+    return png((b"IHDR", header), *before, (b"IDAT", zlib.compress(rows)), *after, (b"IEND", b""))
+
+
 class PackageIconTests(unittest.TestCase):
     def inspect(self, data, source, *, entry="icon.png", metadata="icon.png"):
         with ZipFile(BytesIO(), "w") as archive:
@@ -129,6 +136,111 @@ class PackageIconTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "frozen Git blob"):
             self.inspect(image, raster(pixels=b"\1" + b"\0" * (513 * 512 - 1)))
 
+    def test_singleton_metadata_validity_placement_and_multiplicity(self):
+        gamma = struct.pack(">I", 45455)
+        chromaticities = struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
+        density = struct.pack(">IIB", 3780, 3780, 1)
+        cases = (
+            (b"gAMA", gamma, (gamma + b"\0", bytes(4), b"\x80\0\0\0")),
+            (b"cHRM", chromaticities, (chromaticities[:-1], struct.pack(">II", 90000, 20000) + chromaticities[8:])),
+            (b"sRGB", b"\3", (b"", b"\4", b"\0\0")),
+            (b"sBIT", bytes([1, 2, 7, 8]), (bytes([8] * 3), bytes([1, 2, 0, 8]), bytes([1, 2, 9, 8]))),
+            (b"pHYs", density, (density[:-1], density[:-1] + b"\2", b"\x80" + density[1:])),
+            (b"bKGD", b"\0\xff" * 3, (bytes(4), b"\1\0" + bytes(4))),
+        )
+        for kind, payload, invalid in cases:
+            singleton = (kind, payload)
+            with self.subTest(chunk=kind):
+                image = metadata_png(before=(singleton,))
+                self.inspect(image, image)
+            for label, image in (
+                ("duplicate", metadata_png(before=(singleton, singleton))),
+                ("after image data", metadata_png(after=(singleton,))),
+                *((f"payload {value.hex()}", metadata_png(before=((kind, value),))) for value in invalid),
+            ):
+                with self.subTest(chunk=kind, defect=label), self.assertRaisesRegex(SystemExit, kind.decode()):
+                    self.inspect(image, image)
+
+        colour_chunks = ((b"sRGB", b"\0"), (b"gAMA", gamma), (b"cHRM", chromaticities))
+        image = metadata_png(before=colour_chunks + ((b"pHYs", density[:-1] + b"\0"),))
+        self.inspect(image, image)
+        for kind, payload in ((b"gAMA", struct.pack(">I", 50000)),
+                              (b"cHRM", struct.pack(">I", 31271) + chromaticities[4:])):
+            for metadata in (((b"sRGB", b"\0"), (kind, payload)), ((kind, payload), (b"sRGB", b"\0"))):
+                image = metadata_png(before=metadata)
+                with self.subTest(chunk=kind, order=metadata), self.assertRaisesRegex(SystemExit, "agree with sRGB"):
+                    self.inspect(image, image)
+
+    def test_palette_and_colour_specific_metadata(self):
+        palette = (b"PLTE", bytes(6))
+        gamma = (b"gAMA", struct.pack(">I", 45455))
+        density = (b"pHYs", struct.pack(">IIB", 3780, 3780, 1))
+        alpha = (b"tRNS", b"\0")
+        background = (b"bKGD", b"\1")
+        significant = (b"sBIT", bytes([8] * 3))
+        for before in (
+            (gamma, significant, palette, density, alpha, background),
+            (palette, (b"tRNS", b"\0\xff")),
+        ):
+            image = metadata_png(colour=3, depth=1, before=before)
+            self.inspect(image, image)
+        for before in (
+            (palette, gamma), (palette, significant), (palette, (b"sRGB", b"\x01")),
+            (alpha, palette), (background, palette), (alpha,), (background,),
+            (palette, (b"tRNS", b"")), (palette, (b"tRNS", bytes(3))), (palette, alpha, alpha),
+            (palette, (b"bKGD", b"\2")), (palette, (b"bKGD", b"\1\0")),
+        ):
+            image = metadata_png(colour=3, depth=1, before=before)
+            with self.subTest(chunks=before), self.assertRaises(SystemExit):
+                self.inspect(image, image)
+        image = metadata_png(colour=3, depth=1, before=(palette,), after=(alpha,))
+        with self.assertRaisesRegex(SystemExit, "misplaced PNG tRNS"):
+            self.inspect(image, image)
+
+        for colour, depth, count in ((0, 1, 1), (0, 16, 1), (2, 8, 3), (2, 16, 3), (4, 8, 1), (6, 16, 3)):
+            sample = struct.pack(">H", (1 << depth) - 1)
+            background = (b"bKGD", sample * count)
+            significant = (b"sBIT", bytes([depth]) * (count + (colour in (4, 6))))
+            palette_chunks = (palette,) if colour == 2 else ()
+            before = (significant, *palette_chunks, background)
+            transparency = (b"tRNS", sample * count)
+            valid = before if colour in (4, 6) else (*before, transparency)
+            with self.subTest(colour=colour, depth=depth):
+                image = metadata_png(colour=colour, depth=depth, before=valid)
+                self.inspect(image, image)
+            invalid = [(b"bKGD", b"\0")]
+            if colour in (4, 6):
+                invalid.append(transparency)
+            else:
+                invalid.append((b"tRNS", sample * count + b"\0"))
+            if depth < 16 and colour in (0, 2):
+                invalid.append((b"tRNS", struct.pack(">H", 1 << depth) * count))
+            for entry in invalid:
+                image = metadata_png(colour=colour, depth=depth, before=(entry,))
+                with self.subTest(colour=colour, depth=depth, entry=entry), self.assertRaises(SystemExit):
+                    self.inspect(image, image)
+
+        # A suggested truecolor palette must also precede these optional chunks.
+        for kind in (b"bKGD", b"tRNS"):
+            image = metadata_png(colour=2, before=((kind, bytes(6)), palette))
+            with self.assertRaisesRegex(SystemExit, "invalid PNG palette"):
+                self.inspect(image, image)
+
+    def test_repeatable_text_metadata_and_unsupported_chunks(self):
+        image = metadata_png(before=((b"tEXt", b"Comment\0"),),
+                             after=((b"tEXt", b"Comment\0again\n"), (b"tEXt", b"\xe9" * 79 + b"\0caf\xe9")))
+        self.inspect(image, image)
+        for payload in (b"Comment", b"\0empty keyword", b"A" * 80 + b"\0", b" leading\0", b"trailing \0",
+                        b"two  spaces\0", b"non\xa0breaking\0", b"bad\x7fkeyword\0", b"Comment\0null\0",
+                        b"Comment\0control\x80"):
+            image = metadata_png(after=((b"tEXt", payload),))
+            with self.subTest(payload=payload), self.assertRaisesRegex(SystemExit, "invalid PNG tEXt"):
+                self.inspect(image, image)
+        for kind in (b"acTL", b"fcTL", b"fdAT", b"iCCP", b"eXIf", b"zTXt", b"iTXt", b"hIST", b"vpAg"):
+            image = metadata_png(before=((kind, b""),))
+            with self.subTest(chunk=kind), self.assertRaisesRegex(SystemExit, "Unsupported package icon PNG chunk"):
+                self.inspect(image, image)
+
     def test_reads_regular_blob_from_frozen_tree(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -145,34 +257,15 @@ class PackageIconTests(unittest.TestCase):
             payload.write_bytes(b"changed in the checkout\n")
             git("add", payload.name)
             git("-c", "user.name=Package Test", "-c", "user.email=test@example.test", "commit", "-qm", "Change file")
+            blob = git("rev-parse", "HEAD:example.txt").decode().strip()
+            git("update-index", "--cacheinfo", f"120000,{blob},example.txt")
+            git("-c", "user.name=Package Test", "-c", "user.email=test@example.test", "commit", "-qm", "Use symlink mode")
             with patch.object(package, "ROOT", root):
                 self.assertEqual(package.committed_file(frozen, payload.name), b"original bytes\n")
                 with self.assertRaisesRegex(SystemExit, "frozen commit"):
                     package.committed_file(frozen, "missing.txt")
-
-
-class PackedReadmeTests(unittest.TestCase):
-    def test_checks_versioned_install_structure_in_actual_zip_entry(self):
-        install = "dotnet tool install KeelMatrix.CliCompletions --version 0.1.0"
-        fence = "```"
-        valid = f"## Install\n\n{fence}bash\n{install}\n{fence}\n"
-        hidden = f"~~~markdown\n{valid}~~~\n"
-        wrong = valid.replace("0.1.0", "0.1.1") + f"\n## Examples\n\n{fence}bash\n{install}\n{fence}\n"
-        unrelated = valid.replace("## Install\n", "## Install\n\n## Examples\n")
-        for readme in (valid, hidden, wrong, unrelated):
-            with self.subTest(readme=readme), tempfile.TemporaryDirectory() as directory:
-                source = Path(directory) / "README.md"
-                source.write_bytes(readme.encode("utf-8"))
-                with ZipFile(BytesIO(), "w") as archive, patch.object(package, "PACKAGE_README", source):
-                    archive.writestr("README.md", source.read_bytes())
-                    if readme == valid:
-                        package.check_readme(archive, "0.1.0", finalized=True)
-                        source.write_bytes(b"Different project README")
-                        with self.assertRaisesRegex(SystemExit, "differs"):
-                            package.check_readme(archive, "0.1.0", finalized=True)
-                    else:
-                        with self.assertRaises(ValueError):
-                            package.check_readme(archive, "0.1.0", finalized=True)
+                with self.assertRaisesRegex(SystemExit, "regular file"):
+                    package.committed_file("HEAD", payload.name)
 
 
 if __name__ == "__main__":
