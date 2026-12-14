@@ -167,7 +167,10 @@ def option_value(text, position):
     value = literal(word)
     if not value or looks_like_option(word):
         raise ValueError(AMBIGUOUS_INSTALL)
-    if word[0] not in QUOTES and INSTALL_INVOCATION.match(text, end - len(word)):
+    # A quoted value can contain a whole command. Only a match continuing
+    # past the value leaves a following invocation without its first word.
+    invocation = INSTALL_INVOCATION.match(text, end - len(word))
+    if invocation and invocation.end() > end:
         raise ValueError(AMBIGUOUS_INSTALL)
     return end
 

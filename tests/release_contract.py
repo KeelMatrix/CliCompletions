@@ -151,6 +151,47 @@ def grammar_cases():
     yield "absent operand before separator", f"Run {command};{command} {other}.", False
 
 
+def required_value_boundary_cases():
+    command = "dotnet tool install"
+    other = "Example.Tool"
+    project = "KeelMatrix.CliCompletions"
+    value_prefixes = (
+        ("option before operand", f"{command} --configfile", f" {other}"),
+        ("option after operand", f"{command} {other} --configfile", ""),
+    )
+    for placement, first, operand in value_prefixes:
+        for target in ("Other.Tool", project):
+            for name, head in (
+                ("bare", command),
+                ("straight double quoted first word", '"dotnet" tool install'),
+                ("straight single quoted first word", "'dotnet' tool install"),
+                ("typographic quoted words", "“dotnet” “tool” “install”"),
+                ("quoted first word with tab and wrap", "‘dotnet’\ttool\ninstall"),
+            ):
+                yield f"{placement}, missing value before {name} head for {target}", f"Run {first} {head} {target}.", False
+
+            yield (f"{placement}, missing value inside wrapped invocation before head for {target}",
+                   f'Run “{first} "dotnet" tool install {target}”.', False)
+            for name, invocation in (
+                ("bare", f"{command} {target}"),
+                ("quoted phrase", f'"{command}" {target}'),
+                ("wrapped invocation", f"“{command} {target}”"),
+            ):
+                yield (f"{placement}, separate {name} for {target}",
+                       f'Run {first} "dotnet"{operand};{invocation}.', target != project)
+
+        for name, value in (
+            ("standalone quoted word", '"dotnet"'),
+            ("wholly quoted phrase", f'"{command}"'),
+            ("wholly quoted invocation", f"‘{command} {project}’"),
+        ):
+            yield f"{placement}, {name} as value", f"Run {first} {value}{operand}.", True
+            yield f"{placement}, {name} inside wrapped invocation", f"Run “{first} {value}{operand}”.", True
+
+    yield ("wholly quoted phrase as value before package-shaped prose",
+           f'Run {command} {other} --configfile "{command}" {project}.', True)
+
+
 def operand_cases(guide):
     fenced = BLOCK.replace(INSTALL, f"{MANIFEST}\n{INSTALL}")
     assert guide.count(fenced) == 1
@@ -195,7 +236,7 @@ def operand_cases(guide):
         ("option with empty attached value", 'Run dotnet tool install --tool-path="" KeelMatrix.CliCompletions.', False),
         ("ambiguous quoted operand boundary", 'Run dotnet tool install --local "KeelMatrix.CliCompletions"Extra.', False),
     )
-    for name, prose, passes in (*cases, *grammar_cases()):
+    for name, prose, passes in (*cases, *grammar_cases(), *required_value_boundary_cases()):
         for side, replacement in (("before", f"{prose}\n\n{fenced}"), ("after", f"{fenced}\n{prose}\n")):
             for ending, newline in (("LF", "\n"), ("CRLF", "\r\n")):
                 yield f"{name}, {side} fence ({ending})", guide.replace(fenced, replacement).replace("\n", newline), passes
@@ -467,18 +508,29 @@ class ReleaseContractTests(unittest.TestCase):
                             target.write_bytes(draft_readme(readme).encode("utf-8"))
                             release.validate_source()
                     target.write_text(draft, encoding="utf-8")
-                draft_guides = tuple(shipping_guide(guide, finalized=False) for guide in GUIDES)
-                for target, guide in zip((root_readme, project_readme), draft_guides):
-                    for destination, canonical in zip((root_readme, project_readme), draft_guides):
-                        destination.write_text(canonical, encoding="utf-8")
-                    for name, readme, passes in operand_cases(guide):
-                        with self.subTest(path=target.name, case=name):
-                            target.write_bytes(readme.encode("utf-8"))
-                            if passes:
-                                self.assertIsNone(release.validate_source())
-                            else:
-                                with self.assertRaises(ValueError):
-                                    release.validate_source()
+
+    def test_full_guides_obey_install_grammar_in_both_states(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            targets = (root / "README.md", root / "Package-README.md")
+            with patch.multiple(release, ROOT=root, PACKAGE_README=targets[1]):
+                for finalized in (False, True):
+                    tag = TAG if finalized else None
+                    notes = NOTES if finalized else None
+                    changelog = CHANGELOG if finalized else CHANGELOG.replace("2026-01-01", "Planned")
+                    (root / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+                    guides = tuple(shipping_guide(guide, finalized) for guide in GUIDES)
+                    for target, guide in zip(targets, guides):
+                        for destination, canonical in zip(targets, guides):
+                            destination.write_text(canonical, encoding="utf-8")
+                        for name, readme, passes in operand_cases(guide):
+                            with self.subTest(path=target.name, finalized=finalized, case=name):
+                                target.write_bytes(readme.encode("utf-8"))
+                                if passes:
+                                    self.assertEqual(release.validate_source(tag), notes)
+                                else:
+                                    with self.assertRaisesRegex(ValueError, "README"):
+                                        release.validate_source(tag)
 
 
 if __name__ == "__main__":
