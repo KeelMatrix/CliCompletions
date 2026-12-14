@@ -40,6 +40,117 @@ def shipping_guide(source, finalized):
                            "## Installation (Coming Soon)", "## Install", 1)
 
 
+def grammar_cases():
+    command = "dotnet tool install"
+    project = "KeelMatrix.CliCompletions"
+    other = "Example.Tool"
+    second_installs = (
+        ("unrelated", f"{other} --version 1.2.3", True),
+        ("project correct version", f"{project} --version {VERSION}", False),
+        ("project conflicting version", f"{project} --version 0.1.1", False),
+        ("project omitted version", project, False),
+    )
+    separator_prefixes = (
+        ("bare operand", other),
+        ("quoted operand", f'"{other}"'),
+        ("bare separate value", f"{other} --version 1.2.3"),
+        ("quoted separate value", f'{other} --version "1.2.3"'),
+        ("bare attached value", f"{other} --version=1.2.3"),
+        ("quoted attached value", f'{other} --version="1.2.3"'),
+        ("bare source URL", f"{other} --add-source https://example.test/feed"),
+        ("quoted source URL with semicolon", f'{other} --source="https://example.test/feed;variant"'),
+    )
+    for first_name, first in separator_prefixes:
+        for space_name, space in (("joined", ""), ("space", " "), ("tab", "\t"), ("wrap", "\n")):
+            for second_name, second, passes in second_installs:
+                yield (f"separator {first_name}, {space_name}, {second_name}",
+                       f"Run {command} {first};{space}{command} {second}.", passes)
+
+    for operand, passes in ((other, True), (project, False)):
+        head, tail = operand.split(".", 1)
+        for name, argument, literal_operand in (
+            ("bare", operand, True),
+            ("double quoted", f'"{operand}"', True),
+            ("single quoted", f"'{operand}'", True),
+            ("curly quoted", f"“{operand}”", True),
+            ("bare then quote", f'{head}."{tail}"', False),
+            ("quote then bare", f'"{head}".{tail}', False),
+            ("two adjacent quotes", f'"{head}."\'{tail}\'', False),
+            ("unclosed quote", f'"{operand}', False),
+        ):
+            yield f"operand {operand} {name}", f"Run {command} {argument}.", passes and literal_operand
+
+    option_forms = (
+        ("separate bare", "--version 1.2.3", True),
+        ("separate quoted", '--version "1.2.3"', True),
+        ("equals bare", "--version=1.2.3", True),
+        ("equals quoted", '--version="1.2.3"', True),
+        ("colon bare", "--version:1.2.3", True),
+        ("colon quoted", "--version:‘1.2.3’", True),
+        ("quoted option and value", '"--tool-path=my tools"', True),
+        ("separate dot path", "--tool-path .", True),
+        ("attached dot path", "--tool-path=.", True),
+        ("separate empty quoted", '--version ""', False),
+        ("equals empty", "--version=", False),
+        ("equals empty quoted", '--version=""', False),
+        ("colon empty", "--version:", False),
+        ("colon empty quoted", "--version:‘’", False),
+        ("separate missing before option", "--version --local", False),
+        ("separate missing before terminator", "--version --", False),
+        ("separate missing before separator", "--version;dotnet tool install Other.Tool", False),
+        ("separate missing before invocation", "--version dotnet tool install Other.Tool", False),
+        ("separate bare then quote", '--version 1."2.3"', False),
+        ("separate quote then bare", '--version "1."2.3', False),
+        ("attached bare then quote", '--version=1."2.3"', False),
+        ("attached quote then bare", '--version="1."2.3', False),
+        ("unknown", "--unrecognized", False),
+        ("option name bare then quote", '--ver"sion" 1.2.3', False),
+        ("option name quote then bare", '"--ver"sion 1.2.3', False),
+        ("option name with empty quote prefix", '""--version 1.2.3', False),
+    )
+    for name, option, passes in option_forms:
+        yield f"option before operand, {name}", f"Run {command} {option} {other}.", passes
+        punctuation = "" if option.endswith(("=", ":", ".")) else "."
+        yield f"option after operand, {name}", f"Run {command} {other} {option}{punctuation}", passes
+    yield "value missing at paragraph end", f"Run {command} {other} --version", False
+    yield "value and operand missing at paragraph end", f"Run {command} --version", False
+
+    for name, boolean, passes in (
+        ("omitted", "--create-manifest-if-needed", True),
+        ("separate false", "--create-manifest-if-needed false", True),
+        ("separate quoted true", '--create-manifest-if-needed "true"', True),
+        ("attached false", "--create-manifest-if-needed=false", True),
+        ("attached quoted true", "--create-manifest-if-needed:‘true’", True),
+        ("attached invalid", "--create-manifest-if-needed=maybe", False),
+        ("attached empty", '--create-manifest-if-needed=""', False),
+        ("separate mixed quotes", '--create-manifest-if-needed fa"lse"', False),
+    ):
+        yield f"Boolean before operand, {name}", f"Run {command} {boolean} {other}.", passes
+        yield f"Boolean after operand, {name}", f"Run {command} {other} {boolean}.", passes
+    for name, arguments, passes in (
+        ("leading", f"-- {other}", True),
+        ("trailing", f"{other} --", True),
+        ("leading with flags and Boolean", f"--local --create-manifest-if-needed true -- {other}", True),
+        ("leading followed by project", f"-- {project}", False),
+        ("leading and no operand", "--", False),
+        ("leading followed by an option", f"-- --local {other}", False),
+        ("trailing followed by an option", f"{other} -- --version 1.2.3", False),
+        ("repeated", f"-- -- {other}", False),
+        ("leading then unrelated invocation", f"-- {other};{command} Other.Tool", True),
+        ("trailing then unrelated invocation", f"{other} --;{command} Other.Tool", True),
+        ("leading then competing invocation", f"-- {other};{command} {project}", False),
+        ("trailing then competing invocation", f"{other} --;{command} {project}", False),
+    ):
+        yield f"terminator {name}", f"Run {command} {arguments}.", passes
+
+    yield "quoted full unrelated invocation", f'Run "{command} --version 1.2.3 {other}".', True
+    yield "quoted full invocation followed by an option", f'Run "{command} {other}" --version.', False
+    yield "quoted full invocation missing value", f'Run "{command} {other} --version".', False
+    yield "quoted full invocation with extra operand", f'Run "{command} {other} {project}".', False
+    yield "absent operand", f"Run {command}", False
+    yield "absent operand before separator", f"Run {command};{command} {other}.", False
+
+
 def operand_cases(guide):
     fenced = BLOCK.replace(INSTALL, f"{MANIFEST}\n{INSTALL}")
     assert guide.count(fenced) == 1
@@ -84,17 +195,21 @@ def operand_cases(guide):
         ("option with empty attached value", 'Run dotnet tool install --tool-path="" KeelMatrix.CliCompletions.', False),
         ("ambiguous quoted operand boundary", 'Run dotnet tool install --local "KeelMatrix.CliCompletions"Extra.', False),
     )
-    for name, prose, passes in cases:
+    for name, prose, passes in (*cases, *grammar_cases()):
         for side, replacement in (("before", f"{prose}\n\n{fenced}"), ("after", f"{fenced}\n{prose}\n")):
             for ending, newline in (("LF", "\n"), ("CRLF", "\r\n")):
                 yield f"{name}, {side} fence ({ending})", guide.replace(fenced, replacement).replace("\n", newline), passes
-    yield "canonical guide", guide, True
-    yield "no manifest", guide.replace(MANIFEST + "\n", "", 1), True
-    yield "unrelated section", guide + f"\n## Further examples\n\n{BLOCK}", True
-    yield "extra fence", guide.replace(fenced, f"{fenced}\n{BLOCK}"), False
-    yield "wrong order", guide.replace(fenced, BLOCK.replace(INSTALL, f"{INSTALL}\n{MANIFEST}")), False
-    yield "missing fence", guide.replace(fenced, "Follow the tool installation instructions."), False
-    yield "unsupported Markdown", guide.replace(fenced, f"Use `{INSTALL}`.\n\n{fenced}"), False
+    for name, readme, passes in (
+        ("canonical guide", guide, True),
+        ("no manifest", guide.replace(MANIFEST + "\n", "", 1), True),
+        ("unrelated section", guide + f"\n## Further examples\n\n{BLOCK}", True),
+        ("extra fence", guide.replace(fenced, f"{fenced}\n{BLOCK}"), False),
+        ("wrong order", guide.replace(fenced, BLOCK.replace(INSTALL, f"{INSTALL}\n{MANIFEST}")), False),
+        ("missing fence", guide.replace(fenced, "Follow the tool installation instructions."), False),
+        ("unsupported Markdown", guide.replace(fenced, f"Use `{INSTALL}`.\n\n{fenced}"), False),
+    ):
+        yield f"{name} (LF)", readme, passes
+        yield f"{name} (CRLF)", readme.replace("\n", "\r\n"), passes
 
 
 def prose_install_cases():
@@ -306,8 +421,9 @@ class ReleaseContractTests(unittest.TestCase):
                 cases.extend((name, draft_readme(readme), False, False) for name, readme in prose_install_cases())
                 cases.append(("draft single block", draft_readme(README), True, False))
                 for finalized in (False, True):
-                    cases.extend((name, readme, passes, finalized) for name, readme, passes in
-                                 operand_cases(shipping_guide(release.PACKAGE_README, finalized)))
+                    for guide in GUIDES:
+                        cases.extend((f"{guide.parent.name}/{name}", readme, passes, finalized)
+                                     for name, readme, passes in operand_cases(shipping_guide(guide, finalized)))
                 for name, readme, passes, finalized in cases:
                     with self.subTest(case=name, finalized=finalized):
                         data = readme.encode("utf-8")

@@ -20,26 +20,41 @@ INSTALL_HEADING = re.compile(r"\b(?:install|installation)\b", re.I)
 FENCE = re.compile(r"(`{3,}|~{3,})([^\r\n]*)")
 PLAIN_PROSE = re.compile(r"""[\w \t.,:;!?()/'"+=#%’‘“”–—-]+""")
 QUOTES = {"'": "'", '"': '"', "‘": "’", "“": "”"}
-SPACE = r"[ \t\n]+"
+SPACE_CHARS = r" \t\n"
+SPACE = f"[{SPACE_CHARS}]+"
+SEPARATORS = ",;!()–—"
+QUOTE_MARKS = """'"‘’“”"""
+PROSE_BOUNDARY = f"{SPACE_CHARS}{SEPARATORS}.:?"
 
 
 def quoted_forms(text):
     return "|".join(left + text + right for left, right in QUOTES.items())
 
 
+QUOTED = "|".join(f"{left}[^{right}]*{right}" for left, right in QUOTES.items())
+# Colon and question mark can belong to attached values and URLs. At the end
+# of a word they end the command, like the other unquoted prose separators.
+BARE = rf"(?:[^{SPACE_CHARS}{QUOTE_MARKS}{SEPARATORS}:?]|[?:](?![{SPACE_CHARS}]|$))+"
+WORD = re.compile(SPACE + rf"((?:{QUOTED}|{BARE}|[{QUOTE_MARKS}])+)")
+LITERAL = re.compile(rf"{QUOTED}|{BARE}")
+OPTION = re.compile(r"(--?[A-Za-z][A-Za-z-]*)[:=](.*)", re.DOTALL)
+PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
+
 INSTALL_WORDS = ("dotnet", "tool", "install")
 INSTALL_PHRASE = SPACE.join(INSTALL_WORDS)
+INSTALL_HEAD = SPACE.join(f"(?:{word}|{quoted_forms(word)})" for word in INSTALL_WORDS)
+WRAPPED_INSTALL = "|".join(
+    rf"{left}{INSTALL_PHRASE}{SPACE}[^{right}]*{right}" for left, right in QUOTES.items()
+)
 INSTALL_INVOCATION = re.compile(
-    r"""(?<![^ \t\n('"‘“:;!?])(?:""" + SPACE.join(f"(?:{word}|{quoted_forms(word)})" for word in INSTALL_WORDS)
-    + "|" + quoted_forms(INSTALL_PHRASE) + r")(?=[ \t\n]|$)",
+    rf"""(?<![^{SPACE_CHARS}{SEPARATORS}'"‘“:?])"""
+    rf"(?:(?P<wrapped>{WRAPPED_INSTALL})|{INSTALL_HEAD}|{quoted_forms(INSTALL_PHRASE)})"
+    rf"(?=$|[{PROSE_BOUNDARY}{QUOTE_MARKS}])",
     re.IGNORECASE | re.ASCII,
 )
-QUOTED = r"""(?:"[^"]*"|'[^']*'|‘[^’]*’|“[^”]*”)"""
-OPTION = r"--?[A-Za-z][A-Za-z-]*"
-ARGUMENT = re.compile(SPACE + rf"""(?P<word>(?:{OPTION}[:=])?{QUOTED}|[^ \t\n'"‘’“”]+)""")
-ARGUMENT_END = re.compile(r"""(?=$|[ \t\n.,:;!?()–—]|['’"”][ \t\n.,:;!?()–—]|['’"”]$)""")
-PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
-PROSE_PUNCTUATION = re.compile(r"[,:;!?()–—]")
+INSTALL_PREFIX = re.compile(INSTALL_PHRASE, re.IGNORECASE | re.ASCII)
+COMMAND_POSSESSIVE = re.compile(SPACE + rf"command['’]s(?=$|[{PROSE_BOUNDARY}])", re.I | re.ASCII)
+AMBIGUOUS_INSTALL = "README installation prose contains an ambiguous dotnet tool install command"
 VALUE_OPTIONS = frozenset({
     "-a", "--arch", "--add-source", "--configfile", "--framework",
     "--source", "--tool-manifest", "--tool-path", "-v", "--verbosity", "--version",
@@ -111,83 +126,108 @@ def install_section(readme, heading):
     return block, "\n".join(prose).split("\n\n")
 
 
-def unquote(word):
-    closing = QUOTES.get(word[:1])
-    return word[1:-1] if closing and word.endswith(closing) else word
+def install_word(text, position):
+    match = WORD.match(text, position)
+    if match is None:
+        return "", position
+    word = match[1]
+    # A dot-only value can denote a path, including after an attachment delimiter.
+    before_periods = word.rstrip(".")
+    if before_periods and not before_periods.endswith(("=", ":")):
+        word = before_periods
+    return word, match.start(1) + len(word)
 
 
-def install_operand(text, position):
-    """Read one package operand and skip option values belonging to that invocation."""
-    ambiguous = "README installation prose contains an ambiguous dotnet tool install command"
+def literal(word):
+    if not LITERAL.fullmatch(word):
+        return None
+    if word[0] in QUOTES:
+        return word[1:-1]
+    return word
+
+
+def looks_like_option(word):
+    return word.lstrip(QUOTE_MARKS).startswith("-")
+
+
+def option_parts(word):
+    attached = OPTION.fullmatch(word)
+    if attached:
+        name, value = attached.groups()
+        return name, literal(value) or ""
+    argument = literal(word)
+    if argument is None:
+        raise ValueError(AMBIGUOUS_INSTALL)
+    attached = OPTION.fullmatch(argument)
+    return attached.groups() if attached else (argument, None)
+
+
+def option_value(text, position):
+    word, end = install_word(text, position)
+    value = literal(word)
+    if not value or looks_like_option(word):
+        raise ValueError(AMBIGUOUS_INSTALL)
+    if word[0] not in QUOTES and INSTALL_INVOCATION.match(text, end - len(word)):
+        raise ValueError(AMBIGUOUS_INSTALL)
+    return end
+
+
+def install_operand(text, position, *, wrapped=False):
+    """Read one complete invocation using the same words on both sides of its operand."""
+    if not wrapped and (mention := COMMAND_POSSESSIVE.match(text, position)):
+        return None, mention.end()
     operand = None
-    has_options = False
-    needs_value = False
     options_ended = False
-    while match := ARGUMENT.match(text, position):
-        word = match["word"]
-        argument = unquote(word)
-        if not needs_value and operand and (options_ended or not argument.startswith("-")):
+    while True:
+        word, end = install_word(text, position)
+        if not word or (operand and not looks_like_option(word)):
             break
-        if not ARGUMENT_END.match(text, match.end()):
-            if has_options or word != argument or argument.lower() == PACKAGE.lower():
-                raise ValueError(ambiguous)
-            break
-        if needs_value:
-            if not argument or argument.startswith("-"):
-                break
-            position = match.end()
-            needs_value = False
-            continue
-        if not argument.startswith("-") or options_ended:
-            bare = word == argument
-            candidate = PROSE_PUNCTUATION.split(argument, maxsplit=1)[0].rstrip(".") if bare else argument
-            if not PACKAGE_ID.fullmatch(candidate):
-                break
-            operand = candidate
-            position = match.end()
-            if bare and candidate != argument:
-                position = match.start("word") + len(candidate)
-                break
-            if position < len(text) and not text[position].isspace():
-                break
-            continue
-        has_options = True
-        if argument == "--":
-            options_ended = True
-            position = match.end()
-            continue
-        option = re.fullmatch(rf"({OPTION})(?:[:=](.*))?", argument, re.DOTALL)
-        if option:
-            name, value = option.groups()
-            if name in VALUE_OPTIONS and (value is None or unquote(value)):
-                needs_value = value is None
-                position = match.end()
-                continue
-            if name in FLAGS and (value is None or unquote(value).lower() in BOOLEAN_VALUES):
-                position = match.end()
+        if looks_like_option(word) and not options_ended:
+            name, value = option_parts(word)
+            if name in VALUE_OPTIONS:
+                if value is None:
+                    end = option_value(text, end)
+                elif not value:
+                    raise ValueError(AMBIGUOUS_INSTALL)
+            elif name in FLAGS and (value is None or value.lower() in BOOLEAN_VALUES):
                 if name == "--create-manifest-if-needed" and value is None:
-                    # This SDK flag alone also consumes a separate Boolean value.
-                    boolean = ARGUMENT.match(text, position)
-                    if (boolean and unquote(boolean["word"]).lower() in BOOLEAN_VALUES
-                            and ARGUMENT_END.match(text, boolean.end())):
-                        position = boolean.end()
-                continue
-        if operand:
-            break
-        raise ValueError(ambiguous)
-    if operand is None and (has_options or text[position:].lstrip().startswith(tuple(QUOTES))):
-        raise ValueError(ambiguous)
+                    boolean, boolean_end = install_word(text, end)
+                    if boolean and not looks_like_option(boolean):
+                        boolean_value = literal(boolean)
+                        if boolean_value is None:
+                            raise ValueError(AMBIGUOUS_INSTALL)
+                        if boolean_value.lower() in BOOLEAN_VALUES:
+                            end = boolean_end
+            elif name == "--" and value is None:
+                options_ended = True
+            else:
+                raise ValueError(AMBIGUOUS_INSTALL)
+        else:
+            operand = literal(word)
+            if (not operand or not PACKAGE_ID.fullmatch(operand)
+                    or INSTALL_INVOCATION.match(text, end - len(word))):
+                raise ValueError(AMBIGUOUS_INSTALL)
+        position = end
+
+    if operand is None or (wrapped and text[position:].strip(" \t\n.")):
+        raise ValueError(AMBIGUOUS_INSTALL)
     return operand, position
 
 
-def count_prose_installs(paragraph):
+def prose_installs(paragraph):
     position = 0
-    count = 0
     while invocation := INSTALL_INVOCATION.search(paragraph, position):
-        operand, position = install_operand(paragraph, invocation.end())
-        if operand and operand.lower() == PACKAGE.lower():
-            count += 1
-    return count
+        position = invocation.end()
+        if invocation["wrapped"]:
+            command = invocation[0][1:-1]
+            operand, _ = install_operand(command, INSTALL_PREFIX.match(command).end(), wrapped=True)
+            following, _ = install_word(paragraph, position)
+            if looks_like_option(following):
+                raise ValueError(AMBIGUOUS_INSTALL)
+        else:
+            operand, position = install_operand(paragraph, position)
+        if operand:
+            yield operand
 
 
 def validate_readme(readme, version, finalized):
@@ -203,7 +243,7 @@ def validate_readme(readme, version, finalized):
     if block not in ([install], ["dotnet new tool-manifest", install]):
         raise ValueError("README installation block must contain only the exact versioned tool install command "
                          "and an optional preceding tool manifest command")
-    if any(count_prose_installs(paragraph) for paragraph in paragraphs):
+    if any(operand.lower() == PACKAGE.lower() for paragraph in paragraphs for operand in prose_installs(paragraph)):
         raise ValueError("README installation section must contain exactly one command to install " + PACKAGE)
 
 
