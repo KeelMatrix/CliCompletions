@@ -12,6 +12,6 @@ Security updates apply to maintained 0.1.x releases.
 
 The tool accepts untrusted local JSON under the [fixed scalar profile and limits](docs/spectre-scalar-v1.md). It emits validated command, option, and choice literals as quoted data. The script uses Bash builtins and never invokes the target application or another process, uses the network, writes files, or sends telemetry.
 
-The tool writes a complete script to a unique sibling temporary file and commits it by rename in the same resolved directory. Use caller-controlled directories on ordinary local filesystems. The file contract excludes hostile directory races and crash-durability guarantees. Diagnostics contain stable codes and schema locations without exposing user data or raw paths.
+The tool writes a complete script to a unique sibling temporary file and commits it by rename in the same resolved directory. Use caller-controlled directories on ordinary local filesystems. The file contract excludes hostile directory races and crash-durability guarantees. Diagnostics use stable codes and report schema locations when the input structure supports them. They exclude supplied values, paths, and exception text.
 
 The shared [telemetry controls](PRIVACY.md) apply to the generator after a successful commit.

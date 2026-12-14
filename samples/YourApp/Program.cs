@@ -15,7 +15,7 @@ return app.Run(args);
 
 internal class RepoSettings : CommandSettings
 {
-    [CommandOption("--target <TARGET>")]
+    [CommandOption("-t|--target <TARGET>")]
     public string? Target { get; init; }
 
     [CommandOption("-v|--verbose")]
@@ -23,6 +23,9 @@ internal class RepoSettings : CommandSettings
 
     [CommandOption("--debug", IsHidden = true)]
     public bool Debug { get; init; }
+
+    [CommandOption("-i|--hidden-value <VALUE>", IsHidden = true)]
+    public string? HiddenValue { get; init; }
 }
 
 internal sealed class AddSettings : RepoSettings

@@ -51,6 +51,24 @@ class ReleaseContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.validate_contract(TAG, "0.1.1", README, CHANGELOG)
 
+    def test_hidden_entries_and_alternate_headings_cannot_supply_release_notes(self):
+        for changelog in (
+            f"```markdown\n{CHANGELOG}```\n",
+            f"<!--\n{CHANGELOG}-->\n",
+            CHANGELOG.replace("- Generate a completion file.", "~~~\n- Hidden.\n~~~"),
+            CHANGELOG.replace("- Generate a completion file.", "<!--\n- Hidden.\n-->"),
+            CHANGELOG.replace("### Added\n\n- Generate a completion file.", "- Outside Added.\n\n### Added"),
+            CHANGELOG.replace("- Generate a completion file.", "- [hidden]: https://example.test"),
+        ):
+            with self.subTest(changelog=changelog), self.assertRaises(ValueError):
+                release.validate_contract(TAG, VERSION, README, changelog)
+        for heading in ("[0.1.0] - Planned\n-----------------", "# [0.1.0] - Planned",
+                        "### [0.1.0] - Planned", "<h2>[0.1.0] - Planned</h2>",
+                        "> ## [0.1.0] - Planned", "- ## [0.1.0] - Planned"):
+            for changelog in (f"{heading}\n\n{CHANGELOG}", f"{CHANGELOG}\n{heading}\n"):
+                with self.subTest(changelog=changelog), self.assertRaises(ValueError):
+                    release.validate_contract(TAG, VERSION, README, changelog)
+
     def test_root_and_pack_input_independently_enforce_version_and_release_markers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

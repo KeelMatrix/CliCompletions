@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace KeelMatrix.CliCompletions;
 
@@ -29,9 +30,9 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             input = input[3..];
         }
 
+        var validEncoding = Utf8.IsValid(input.Span);
         try
         {
-            _ = StrictUtf8.GetCharCount(input.Span);
             var reader = new Utf8JsonReader(input.Span, new JsonReaderOptions { MaxDepth = Limits.JsonDepth + 1 });
             while (reader.Read())
             {
@@ -43,9 +44,14 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             }
 
             using var document = JsonDocument.Parse(input, new JsonDocumentOptions { MaxDepth = Limits.JsonDepth });
-            return new OpenCli(cancellationToken).ReadDocument(document.RootElement);
+            // The JSON parser can frame a string before decoding its UTF-8.
+            // Resolve known keys and values before rejecting bad encoding so an
+            // unreadable string can carry the same safe location as a bad escape.
+            var root = new OpenCli(cancellationToken).ReadDocument(document.RootElement);
+            return validEncoding ? root : throw new Diagnostic(Code.Json);
         }
-        catch (Exception error) when (error is JsonException or DecoderFallbackException)
+        catch (Exception error) when (error is JsonException or DecoderFallbackException
+            || !validEncoding && error is Diagnostic { Code: not Code.Json })
         {
             throw new Diagnostic(Code.Json);
         }
@@ -306,7 +312,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             {
                 name = property.Name;
             }
-            catch (InvalidOperationException)
+            catch (Exception error) when (error is InvalidOperationException or DecoderFallbackException)
             {
                 throw new Diagnostic(Code.Json, pointer);
             }
@@ -348,7 +354,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         {
             return element.GetString()!;
         }
-        catch (InvalidOperationException)
+        catch (Exception error) when (error is InvalidOperationException or DecoderFallbackException)
         {
             throw new Diagnostic(Code.Json, pointer);
         }

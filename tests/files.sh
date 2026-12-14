@@ -64,3 +64,28 @@ generate-invalid input.json/../input.json outcome.bash --force
 [[ "$(cat outcome.bash)" == retained && "$(cat actual/requested.json)" == "$(cat input.json)" ]]
 [[ -L actual/output-link.bash && -z "$(find . -name '.km-completions-*.tmp' -print -quit)" ]]
 printf '%s\n' 'Relative, absolute, traversed, and aliased file paths passed'
+
+# Test the built CLI across UTF-8 and JSON string decoding and framing.
+printf '%s' kept > diagnostic-output.bash
+cp diagnostic-output.bash diagnostic-expected.bash
+expect_json() {
+    local fixture=$1 pointer=$2 status=0
+    printf '%b' "$fixture" > diagnostic-input.json
+    generate diagnostic-input.json diagnostic-output.bash --force > diagnostic-stdout 2> diagnostic-stderr || status=$?
+    [[ $status == 2 && ! -s diagnostic-stdout ]]
+    [[ "$(cat diagnostic-stderr)" == "{\"schemaVersion\":1,\"status\":\"error\",\"code\":\"CC_JSON\",\"jsonPointer\":$pointer}" ]]
+    cmp -s diagnostic-expected.bash diagnostic-output.bash
+    [[ -z $(find . -name '.km-completions-*.tmp' -print -quit) ]]
+}
+for bad_text in '\0300\0257' '\0355\0240\0200' '\\uD800'; do
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","description":"é'"$bad_text"'"}}' '"/command/description"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","aliases":["first","'"$bad_text"'"]}}' '"/command/aliases/1"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","private'"$bad_text"'":null}}' '"/command"'
+done
+expect_json '\0377\0376{\0000' null
+expect_json '\0357\0273{"opencli":"0.1-draft"}' null
+expect_json '{"opencli":"0.1-draft","command":{"name":"app","description":"\0300\0257' null
+printf '%b' '\0357\0273\0277{"opencli":"0.1-draft","command":{"name":"app","description":"café 😀"}}' > diagnostic-input.json
+generate diagnostic-input.json diagnostic-success.bash
+[[ -s diagnostic-success.bash ]]
+printf '%s\n' 'UTF-8 and escaped-string locations, safe diagnostics, and output preservation passed'

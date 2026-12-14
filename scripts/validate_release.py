@@ -29,15 +29,32 @@ def validate_readme(readme, version, finalized):
 
 
 def version_section(changelog, version):
-    headings = list(re.finditer(r"(?m)^ {0,3}##[ \t]+(.+)$", changelog))
+    lines = changelog.split("\n")
+    headings = [(index, match[1].strip()) for index, line in enumerate(lines)
+                if (match := re.fullmatch(r" {0,3}##[ \t]+(.+)", line))]
     mentions = re.compile(r"(?<![\w.])" + re.escape(version) + r"(?![\w.])")
-    sections = [
-        (heading[1].strip(), changelog[heading.end():next_start].strip())
-        for heading, next_start in zip(headings, [h.start() for h in headings[1:]] + [len(changelog)])
-        if mentions.search(heading[1])
-    ]
+    ends = [index for index, _ in headings[1:]] + [len(lines)]
+    sections = [(heading, "\n".join(lines[index + 1:end]).strip("\n"))
+                for (index, heading), end in zip(headings, ends) if mentions.search(heading)]
     if len(sections) != 1:
         raise ValueError("The release version must have exactly one changelog section")
+
+    # Accept a small block grammar. Every heading and item is visible Markdown.
+    # In particular, a list or paragraph cannot open a fence or an HTML block.
+    first_heading = headings[0][0]
+    for index, line in enumerate(lines):
+        if not line or (index == 0 and line == "# Changelog"):
+            continue
+        if "<" not in line and not any(ord(char) < 32 for char in line):
+            if re.fullmatch(r"## (?:\[Unreleased\]|\[[0-9]+\.[0-9]+\.[0-9]+\] - (?:Planned|[0-9]{4}-[0-9]{2}-[0-9]{2}))", line):
+                continue
+            if index > first_heading and re.fullmatch(r"### [A-Za-z]+(?: [A-Za-z]+)*", line):
+                continue
+            if index > first_heading and line.startswith("- ") and line[2:3].isalpha():
+                continue
+            if index < first_heading and line[0].isalpha():
+                continue
+        raise ValueError("Use top-level changelog headings and plain, single-line entries")
     return sections[0]
 
 
@@ -53,8 +70,9 @@ def validate_contract(tag, version, readme, changelog):
         finalized = False
     if not finalized:
         raise ValueError("The changelog needs a finalized release heading and valid date")
-    paragraphs = re.findall(r"(?m)^### (.+)$", body)
-    if paragraphs != ["Added"] or not re.search(r"(?m)^- \S", body):
+    heading, _, items = body.partition("\n\n")
+    entries = [line for line in items.split("\n") if line]
+    if heading != "### Added" or not entries or any(not line.startswith("- ") for line in entries):
         raise ValueError("The first release must contain an Added section with consumer-facing entries")
     if re.search(r"\b(?:now|no longer|previously|formerly|used to|fixed|fixes|corrected|resolved|addressed|"
                  r"this removes|this fixes|changed from|planned|not yet published|TBD)\b", body, re.I):
@@ -91,9 +109,9 @@ def project_version():
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--notes"):
-            raise ValueError("Usage: python3 scripts/validate_release.py <tag> [--notes]")
-        notes = validate_source(sys.argv[1])
+        if len(sys.argv) > 3 or (len(sys.argv) == 3 and sys.argv[2] != "--notes"):
+            raise ValueError("Usage: python3 scripts/validate_release.py [<tag> [--notes]]")
+        notes = validate_source(sys.argv[1] if len(sys.argv) > 1 else None)
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    print(notes if len(sys.argv) == 3 else "Release contract passed")
+    print(notes if len(sys.argv) == 3 else "Release documentation check passed")

@@ -39,6 +39,7 @@ step dotnet --info
 step bash --version
 step python3 scripts/repository.py
 step python3 tests/release_contract.py
+step python3 tests/package_icon.py
 step dotnet restore --locked-mode
 step dotnet format --verify-no-changes --no-restore
 step dotnet build -c Release --no-restore

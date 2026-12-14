@@ -96,6 +96,22 @@ public sealed class ProfileTests
         Assert.Equal(expectedLocation, error.Pointer);
     }
 
+    [Theory]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","description":"é!"}}""", "/command/description")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","aliases":["other","!"]}}""", "/command/aliases/1")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","metadata":[{"value":"!"}]}}""", "/command/metadata/0/value")]
+    [InlineData("""{"opencli":"0.1-draft","command":{"name":"app","!private":null}}""", "/command")]
+    [InlineData("{\"opencli\":\"0.1-draft\",\"command\":{\"name\":\"app\",\"description\":\"!", null)]
+    [InlineData("""!{"opencli":"0.1-draft","command":{"name":"app"}}""", null)]
+    public void InvalidUtf8ReportsOnlyKnownLocations(string json, string? expectedLocation)
+    {
+        var marker = json.IndexOf('!', StringComparison.Ordinal);
+        byte[] bytes = [.. Encoding.UTF8.GetBytes(json[..marker]), 0xc0, 0xaf, .. Encoding.UTF8.GetBytes(json[(marker + 1)..])];
+        var error = Assert.Throws<Diagnostic>(() => OpenCli.Read(bytes, TestContextToken));
+        Assert.Equal(Code.Json, error.Code);
+        Assert.Equal(expectedLocation, error.Pointer);
+    }
+
     [Fact]
     public void ChecksCommandAndOptionExpansionLimits()
     {

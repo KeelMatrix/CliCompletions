@@ -106,7 +106,7 @@ def readline(script, cases):
             found = re.findall(rb"@@([^@\r\n]*)@@", output)[-1].decode()
             candidates = [] if not found else found.split("|")
             assert sorted(candidates) == sorted(expected), (line, candidates, expected)
-            if separator:
+            if separator or not expected:
                 os.write(fd, b"\x18\x02")
                 buffer = read_until(fd, b":END\r\n")
                 point, actual = re.findall(rb"\r\nBUFFER:(\d+):(.*):END\r\n", buffer)[-1]
@@ -145,6 +145,61 @@ def check_effects(script, tool, exported, work, data):
     print("Bash side effects and Release telemetry network checks passed")
 
 
+def check_completed_words(script, sample):
+    # A complete Spectre invocation supplies the leaf's required positional.
+    # Readline separately checks a prefix before that command or its next option.
+    branch_options = ["--target", "-t", "--hidden-value", "-i"]
+    leaf_options = [*branch_options, "--format", "-f"]
+    invalid = ["--missing", "--verbose", "-v", "-xz", "-", "-.5", "--"]
+    values = ["text", "", "-1", "-1.5", "-1e2", "-2ab", "https://example.test/a=b@c", "a b"]
+    arrays, contexts = [], []
+    for branch, options in ((True, branch_options), (False, leaf_options)):
+        prefix = ["repo"] if branch else ["repo", "add", "path"]
+        current = "a" if branch else "--q"
+        for option in options:
+            for word in [*invalid, *values]:
+                valid = word in values
+                cli = [*prefix, option, word, *(["add", "path"] if branch else [])]
+                result = subprocess.run([sample, *cli], capture_output=True, timeout=10)
+                assert (result.returncode == 0) == valid, (cli, result)
+                expected = (["a", "add"] if branch else ["--quiet"]) if valid else []
+                tokens = ["yourapp", *prefix, option, word, current]
+                arrays.append((tokens, expected))
+                spelling = shlex.quote(word)
+                if branch and valid and any(delimiter in word for delimiter in ":=@"):
+                    spelling = f"'{word}'"
+                contexts.append((f"{' '.join(tokens[:-2])} {spelling} {current}", expected))
+                if not valid:
+                    contexts.append((f"{' '.join(tokens[:-2])} '{word}' {current}", []))
+    for option in ("--", "--bogus", "-vv", "-"):
+        for word in (option, f'"{option}"', f"'{option}'", "\\" + option):
+            contexts.append((f"yourapp repo add path {word} --q", []))
+    contexts.extend([
+        ("yourapp 'repo' a", ["a", "add"]),
+        ("yourapp re'po' a", ["a", "add"]),
+        ("yourapp re\\po a", ["a", "add"]),
+        ('yourapp repo "--target" value a', ["a", "add"]),
+        ("yourapp repo --tar'get' value a", ["a", "add"]),
+        ("yourapp repo \\--target value a", ["a", "add"]),
+        ("yourapp repo --target a\\ b a", ["a", "add"]),
+        ("yourapp repo add -1.5 --q", ["--quiet"]),
+        ("yourapp repo add path:--bogus --q", ["--quiet"]),
+        ("yourapp repo add path --target https://example.test/:--bogus --q", ["--quiet"]),
+        ("yourapp repo add path:--q", []),
+    ])
+    arrays.append((["yourapp", "repo", "add", "-1.5", "--q"], ["--quiet"]))
+    for delimiter in "=:@":
+        for spelling in ("--target", "'--target'", "\\--target", "--tar'get'"):
+            contexts.extend([
+                (f"yourapp repo {spelling}{delimiter}yes a", []),
+                (f"yourapp repo {spelling} '{delimiter}yes' a", ["a", "add"]),
+            ])
+    check_arrays(script, arrays)
+    readline(script, contexts)
+    print(f"{len(arrays) - 1} pinned Spectre arguments, {len(arrays)} direct arrays and "
+          f"{len(contexts)} completed-word Readline contexts passed")
+
+
 def test(tool, sample, work):
     exported = work / "app.opencli.json"
     exported.write_text(run(str(sample), "cli", "opencli").stdout)
@@ -158,8 +213,8 @@ def test(tool, sample, work):
     direct = work / "direct.bash"
     direct_bytes = generate(tool, exported, direct)
     assert direct_bytes == generate(tool, exported, work / "repeat.bash")
-    leaves = ["--debug", "--target", "--verbose", "--format", "--quiet", "-f", "-v"]
-    visible = set(leaves) - {"--debug"}
+    check_completed_words(direct, sample)
+    visible = {"--target", "--verbose", "--format", "--quiet", "-f", "-t", "-v"}
     check_arrays(direct, [
         (["yourapp", ""], ["repo", "r", "status"]),
         (["yourapp", "r"], ["repo", "r"]),
@@ -197,10 +252,8 @@ def test(tool, sample, work):
     root["description"] = "Ignored punctuation: ' \" $ ( ) ; | < >"
     root["options"] = [{"name": "--global"}, {"name": "--internal", "hidden": True}]
     repo = root["commands"][0]
-    repo["options"].append({
-        "name": "--hidden-value", "hidden": True,
-        "arguments": [{"arity": {"minimum": 1, "maximum": 1}, "acceptedValues": ["private"]}],
-    })
+    hidden_value = next(option for option in repo["options"] if option["name"] == "--hidden-value")
+    hidden_value["arguments"][0]["acceptedValues"] = ["private"]
     repo["commands"][0]["options"][0]["arguments"][0]["acceptedValues"] = [
         "json", "jsonl", "csv", "json", "_list", "a+b/c,d-e.1"
     ]

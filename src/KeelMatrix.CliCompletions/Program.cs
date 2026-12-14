@@ -23,7 +23,8 @@ internal static class Program
         executable name or an explicit root alias. Use the default Bash word
         breaks and place the cursor at the end of an unquoted word. Separate options
         from their values. Before a subcommand, quote completed option values
-        containing ':', '=' or '@'.
+        containing ':', '=' or '@'. Completed literal quoting is interpreted
+        before matching. A completed '--' ends suggestions, even when quoted.
 
         --force              Replace an existing regular output file.
         --diagnostics MODE   Write error diagnostics as text (default) or JSON.

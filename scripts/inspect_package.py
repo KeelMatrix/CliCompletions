@@ -1,13 +1,15 @@
 """Verify exact package payloads, metadata, icon, and SourceLink."""
 
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
+
+from PIL import Image
 
 from validate_release import PACKAGE, PACKAGE_README, PROJECT, ROOT, project_version, validate_readme, validate_source
 
@@ -18,11 +20,54 @@ TAGS = {
 }
 DESCRIPTION = "Generate a self-contained Bash completion file from a saved Spectre OpenCLI export."
 TOOL = "tools/net10.0/any/"
+ICON = "icon.png"
+ICON_LIMIT = 200_000
+PNG_END = b"\0\0\0\0IEND\xaeB\x60\x82"
 
 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def committed_file(commit, path):
+    entry = subprocess.check_output(["git", "ls-tree", commit, "--", path], cwd=ROOT, text=True).strip().split()
+    require(len(entry) == 4 and entry[0] in {"100644", "100755"} and entry[1] == "blob" and entry[3] == path,
+            f"{path} must be a regular file in the frozen commit")
+    return subprocess.check_output(["git", "cat-file", "blob", entry[2]], cwd=ROOT)
+
+
+def has_complete_png_end(data):
+    # Pillow's chunk verification stops when it reads the IEND header.
+    offset = 8
+    while offset + len(PNG_END) <= len(data):
+        if data[offset + 4:offset + 8] == b"IEND":
+            return data[offset:] == PNG_END
+        offset += 12 + int.from_bytes(data[offset:offset + 4], "big")
+    return False
+
+
+def check_icon(archive, metadata, commit):
+    require([item.text for item in metadata.findall("{*}icon")] == [ICON], "Package icon path is incorrect")
+    entries = [entry for entry in archive.infolist() if entry.filename == ICON]
+    require(len(entries) == 1, "Expected exactly one package icon at archive root")
+    require(0 < entries[0].file_size <= ICON_LIMIT, "Package icon exceeds the size limit or is empty")
+    data = archive.read(entries[0])
+    require(has_complete_png_end(data), "Package icon must end at a complete PNG end chunk")
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            require(image.size == (512, 512), "Package icon must be 512 by 512 pixels")
+            image.verify()
+        # verify() checks chunks. Reopen to decode the actual pixels as well.
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            image.load()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        raise SystemExit("Package icon could not be decoded as PNG") from error
+
+    archive_digest = sha256(data).hexdigest()
+    git_digest = sha256(committed_file(commit, ICON)).hexdigest()
+    require(archive_digest == git_digest, "Package icon does not match the frozen Git blob")
+    print(f"Icon SHA-256 (archive and frozen Git blob) {archive_digest} ({len(data)} bytes)")
 
 
 def check_archives(directory, icon, finalized):
@@ -43,7 +88,7 @@ def check_archives(directory, icon, finalized):
         )),
     }
     if icon:
-        expected.add("icon.png")
+        expected.add(ICON)
     require({path.name for path in directory.iterdir()} == {name + ".nupkg", name + ".snupkg"},
             "Expected exactly the tool package and symbol package")
     with ZipFile(directory / (name + ".nupkg")) as main, ZipFile(directory / (name + ".snupkg")) as debug:
@@ -97,14 +142,7 @@ def check_archives(directory, icon, finalized):
         require(readme == PACKAGE_README.read_bytes(), "README.md differs from the shipping project README")
         validate_readme(readme.decode(), version, finalized=finalized)
         if icon:
-            require(metadata.findtext("{*}icon") == "icon.png", "Package icon path is incorrect")
-            data = main.read("icon.png")
-            require(len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR",
-                    "Package icon is not a PNG")
-            require(len(data) <= 200_000 and struct.unpack(">II", data[16:24]) == (512, 512),
-                    "Package icon exceeds size or dimension limits")
-            require(data == (ROOT / "icon.png").read_bytes(), "Package icon does not match the repository icon")
-            print(f"Icon SHA-256 {sha256(data).hexdigest()} ({len(data)} bytes)")
+            check_icon(main, metadata, commit)
         else:
             require(metadata.find("{*}icon") is None, "Iconless development artifact declares an icon")
         print(f"{name}.nupkg ({len(main.namelist())} entries) and .snupkg ({len(debug.namelist())} entries) inspected")

@@ -14,6 +14,8 @@ inspect_args=()
 if [[ -n "${RELEASE_TAG-}" ]]; then
     python3 scripts/validate_release.py "$RELEASE_TAG"
     inspect_args+=(--release)
+else
+    python3 scripts/validate_release.py
 fi
 if [[ "${1-}" == --without-icon && $# == 1 && -z "${RELEASE_TAG-}" && ! -e icon.png && ! -L icon.png ]]; then
     pack_args+=(-p:PackageIcon=)
