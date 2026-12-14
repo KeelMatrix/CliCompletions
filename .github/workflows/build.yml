@@ -1,0 +1,29 @@
+name: Build and test
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Debian 13 / Bash 5.2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      KEELMATRIX_NO_TELEMETRY: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate Debian 13 package and consumer
+        run: bash scripts/workflow.sh

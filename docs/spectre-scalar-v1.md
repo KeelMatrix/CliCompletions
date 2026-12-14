@@ -1,0 +1,60 @@
+# Spectre scalar profile
+
+Use a saved Spectre.Console.Cli 0.57.2 OpenCLI export and explicitly select `--profile spectre-scalar-v1`. Matching is ordinal and case-sensitive. The profile models the producer's default case-sensitive scalar grammar.
+
+## Document shape
+
+JSON uses strict UTF-8 and may start with a UTF-8 BOM. Comments, trailing commas, duplicate properties, unknown structural fields, null array elements, and conflicting spellings are refused. A document needs `opencli: "0.1-draft"` and one root `command` object with a valid name.
+
+| Object | Allowed fields |
+| --- | --- |
+| Document | `opencli`, `command`, `info` |
+| Info | `title`, `version`, `description` |
+| Command | `name`, `aliases`, `commands`, `options`, `arguments`, `description`, `hidden`, `examples`, `metadata` |
+| Option | `name`, `aliases`, `arguments`, `description`, `hidden`, `recursive`, `required`, `group`, `metadata` |
+| Argument | `name`, `arity`, `acceptedValues`, `required`, `hidden`, `description`, `group`, `metadata` |
+| Arity | `minimum`, `maximum` |
+| Metadata entry | `name`, `value` |
+
+Optional arrays can be absent or null. Booleans can be absent or null. Hidden and recursive default to false. Descriptive fields and metadata scalars are strings or null. Examples are strings. Info, examples, descriptive fields, metadata, and `recursive` do not affect generation.
+
+- Root and command spellings match `[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`. The same rules apply to aliases.
+- Long option spellings match `--[A-Za-z0-9][A-Za-z0-9-]{0,62}`. Short spellings match `-[A-Za-z0-9]`. The same rules apply to aliases.
+- Options take zero arguments or one required argument with integer arity `1..1`. Leaf positionals also require arity `1..1`. A command with children cannot declare positional arguments.
+- Finite suggestions come from explicitly declared option `acceptedValues` strings matching `[A-Za-z0-9._/+,-]+`, up to 256 characters. Repeated values collapse ordinally. Spectre's regular export typically has no choices. Positionals receive no suggestions.
+- Sibling command spellings must be distinct. Option spellings must be distinct across the entire effective scope of a command, including inherited options and hidden spellings.
+
+Bash completion supports the cases described in the [README](../README.md#completion-behavior). The generated script is UTF-8 without BOM, uses LF, and emits a canonical ordinal model with no timestamps or filesystem paths. A second script for the same root replaces its registration when sourced. Scripts for different executables can coexist.
+
+## Limits
+
+| Resource | Maximum |
+| --- | ---: |
+| Input bytes | 8 MiB |
+| Nested JSON containers | 96 |
+| Command depth, counting the root | 32 |
+| Commands, including hidden nodes and root | 2,000 |
+| Option spellings and aliases before inheritance | 20,000 |
+| Effective option spellings summed across command nodes | 100,000 |
+| Declared choices across the document | 20,000 |
+| Declared choices per option | 1,024 |
+| UTF-8 bytes per ignored descriptive or metadata string | 1 MiB |
+| Generated script bytes | 16 MiB |
+
+## Files and diagnostics
+
+Use explicit local paths. The tool reads one regular input file and then builds the complete script before creating a uniquely named sibling temporary file. It refuses a destination symlink, a non-regular destination, a missing output directory, and an output that resolves to the same file as the input. Without `--force`, concurrent writers cannot overwrite a destination created by another writer. With `--force`, a successful same-directory rename replaces the prior file as one operation. Cancellation before rename preserves the prior destination and removes the owned temporary file. Completion after rename reports success. These guarantees apply to ordinary local filesystems in caller-controlled directories. They exclude crash durability, network-filesystem transactions, and hostile directory races.
+
+The tool writes a fixed text success line to stdout. Errors go to stderr. `--diagnostics json` writes one object with schema version 1, status `error`, a stable code, and `jsonPointer`. The pointer is null when there is no safe location. For an unknown key it identifies the nearest known parent. User values, file paths, and exception text are excluded.
+
+| Code | Exit | Meaning |
+| --- | ---: | --- |
+| `CC_USAGE` | 2 | Invalid command or flag combination |
+| `CC_JSON` | 2 | Invalid UTF-8 or JSON, including duplicate keys |
+| `CC_VERSION` | 2 | Unsupported OpenCLI version |
+| `CC_PROFILE` | 2 | Field, spelling, or structure outside the profile |
+| `CC_AMBIGUOUS` | 2 | Colliding command or option spellings |
+| `CC_LIMIT` | 3 | Fixed resource limit exceeded |
+| `CC_EXISTS` | 4 | Existing regular destination without `--force` |
+| `CC_IO` | 4 | Input/output failure, including unsupported file types |
+| `CC_CANCELLED` | 130 | Cancelled before output commit |

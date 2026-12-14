@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  KEELMATRIX_NO_TELEMETRY: '1'
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release source and version
+        id: tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/validate_release.py "$RELEASE_TAG"
+          printf 'version=%s\n' "${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Validate tagged package and consumer
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: bash scripts/workflow.sh
+      - uses: actions/upload-artifact@v4.6.2
+        with:
+          name: validated-packages
+          if-no-files-found: error
+          path: |
+            artifacts/packages/KeelMatrix.CliCompletions.${{ steps.tag.outputs.version }}.nupkg
+            artifacts/packages/KeelMatrix.CliCompletions.${{ steps.tag.outputs.version }}.snupkg
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4.1.8
+        with:
+          name: validated-packages
+          path: artifacts/packages
+      - uses: actions/setup-dotnet@v4.3.1
+        with:
+          dotnet-version: 10.0.405
+      - name: Check the validated artifact pair
+        run: |
+          set -euo pipefail
+          package="artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION"
+          test -f "$package.nupkg"
+          test -f "$package.snupkg"
+          test "$(find artifacts/packages -maxdepth 1 -type f | wc -l)" -eq 2
+      - uses: NuGet/login@v1
+        id: login
+        with:
+          user: dmitriyzen
+      - name: Publish package and symbols
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          dotnet nuget push "artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION.nupkg" \
+            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --generate-notes \
+            "artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION.nupkg" \
+            "artifacts/packages/KeelMatrix.CliCompletions.$RELEASE_VERSION.snupkg"

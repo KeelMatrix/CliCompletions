@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/samples/">
+    <Project Path="samples/YourApp/YourApp.csproj" />
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/KeelMatrix.CliCompletions/KeelMatrix.CliCompletions.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/KeelMatrix.CliCompletions.Tests/KeelMatrix.CliCompletions.Tests.csproj" />
+  </Folder>
+</Solution>

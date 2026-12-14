@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+artifacts/
+TestResults/
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+*.userprefs
+*.log
+__pycache__/
+.env
+.env.local
+.keelmatrix/

@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>km-completions</ToolCommandName>
+    <Version>0.1.0</Version>
+    <PackageId>KeelMatrix.CliCompletions</PackageId>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Authors>KeelMatrix</Authors>
+    <Description>Generate a self-contained Bash completion file from a saved Spectre OpenCLI export.</Description>
+    <RepositoryUrl>https://github.com/KeelMatrix/CliCompletions</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/KeelMatrix/CliCompletions</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageTags>bash;shell-completion;opencli;spectre-console;dotnet-tool;keelmatrix-public-product;keelmatrix-primary</PackageTags>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="KeelMatrix.Telemetry" Version="[0.1.1]" />
+    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="[11.0.100]" PrivateAssets="all" />
+    <None Include="../../README.md;../../LICENSE;../../THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="" />
+    <None Include="$(MSBuildProjectDirectory)/../../icon.png" Pack="true" PackagePath="" Condition="'$(PackageIcon)' != ''" />
+    <EmbeddedResource Include="Completion.bash" />
+    <InternalsVisibleTo Include="KeelMatrix.CliCompletions.Tests" />
+  </ItemGroup>
+</Project>
