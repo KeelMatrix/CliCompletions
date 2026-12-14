@@ -277,7 +277,9 @@ def check_archives(directory, icon, finalized):
         config = json.loads(main.read(TOOL + PACKAGE + ".runtimeconfig.json"))
         require(config["runtimeOptions"]["tfm"] == "net10.0", "Unexpected runtime target")
         deps = json.loads(main.read(TOOL + PACKAGE + ".deps.json"))
-        require(set(deps["libraries"]) == {f"{PACKAGE}/{version}", "KeelMatrix.Telemetry/0.1.1"},
+        telemetry = ET.parse(ROOT / "Directory.Packages.props").find(".//PackageVersion[@Include='KeelMatrix.Telemetry']")
+        telemetry_version = telemetry.get("Version").removeprefix("[").removesuffix("]")
+        require(set(deps["libraries"]) == {f"{PACKAGE}/{version}", f"KeelMatrix.Telemetry/{telemetry_version}"},
                 "Unexpected dependency in runtime payload")
         require(not metadata.findall("{*}dependencies/{*}group/{*}dependency"), "Unexpected external tool dependencies")
 

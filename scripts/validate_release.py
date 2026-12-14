@@ -19,13 +19,36 @@ ATX_HEADING = re.compile(r"(#{1,6}) ([A-Za-z0-9][A-Za-z0-9 .()/-]*)")
 INSTALL_HEADING = re.compile(r"\b(?:install|installation)\b", re.I)
 FENCE = re.compile(r"(`{3,}|~{3,})([^\r\n]*)")
 PLAIN_PROSE = re.compile(r"""[\w \t.,:;!?()/'"+=#%’‘“”–—-]+""")
+QUOTES = {"'": "'", '"': '"', "‘": "’", "“": "”"}
+SPACE = r"[ \t\n]+"
+
+
+def quoted_forms(text):
+    return "|".join(left + text + right for left, right in QUOTES.items())
+
+
+INSTALL_WORDS = ("dotnet", "tool", "install")
+INSTALL_PHRASE = SPACE.join(INSTALL_WORDS)
 INSTALL_INVOCATION = re.compile(
-    r"""(?<![\w.-])dotnet['"’”]?\s+['"‘“]?tool['"’”]?\s+['"‘“]?install['"’”]?(?=\s)""",
-    re.ASCII | re.IGNORECASE,
+    r"""(?<![^ \t\n('"‘“:;!?])(?:""" + SPACE.join(f"(?:{word}|{quoted_forms(word)})" for word in INSTALL_WORDS)
+    + "|" + quoted_forms(INSTALL_PHRASE) + r")(?=[ \t\n]|$)",
+    re.IGNORECASE | re.ASCII,
 )
-PACKAGE_WORD = re.compile(
-    rf"(?<![\w.-]){re.escape(PACKAGE)}(?![\w-]|\.+[\w-])", re.ASCII | re.IGNORECASE,
-)
+QUOTED = r"""(?:"[^"]*"|'[^']*'|‘[^’]*’|“[^”]*”)"""
+OPTION = r"--?[A-Za-z][A-Za-z-]*"
+ARGUMENT = re.compile(SPACE + rf"""(?P<word>(?:{OPTION}[:=])?{QUOTED}|[^ \t\n'"‘’“”]+)""")
+ARGUMENT_END = re.compile(r"""(?=$|[ \t\n.,:;!?()–—]|['’"”][ \t\n.,:;!?()–—]|['’"”]$)""")
+PACKAGE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
+PROSE_PUNCTUATION = re.compile(r"[,:;!?()–—]")
+VALUE_OPTIONS = frozenset({
+    "-a", "--arch", "--add-source", "--configfile", "--framework",
+    "--source", "--tool-manifest", "--tool-path", "-v", "--verbosity", "--version",
+})
+FLAGS = frozenset({
+    "-g", "--global", "--local", "--allow-downgrade", "--allow-roll-forward", "--create-manifest-if-needed",
+    "--disable-parallel", "--ignore-failed-sources", "--interactive", "--no-cache", "--no-http-cache", "--prerelease",
+})
+BOOLEAN_VALUES = frozenset({"true", "false"})
 
 
 def install_section(readme, heading):
@@ -88,10 +111,83 @@ def install_section(readme, heading):
     return block, "\n".join(prose).split("\n\n")
 
 
-def count_install_commands(text):
-    # Each install introducer owns the text up to the next one, within a
-    # single prose paragraph or code line. The package ID may follow options.
-    return sum(PACKAGE_WORD.search(arguments) is not None for arguments in INSTALL_INVOCATION.split(text)[1:])
+def unquote(word):
+    closing = QUOTES.get(word[:1])
+    return word[1:-1] if closing and word.endswith(closing) else word
+
+
+def install_operand(text, position):
+    """Read one package operand and skip option values belonging to that invocation."""
+    ambiguous = "README installation prose contains an ambiguous dotnet tool install command"
+    operand = None
+    has_options = False
+    needs_value = False
+    options_ended = False
+    while match := ARGUMENT.match(text, position):
+        word = match["word"]
+        argument = unquote(word)
+        if not needs_value and operand and (options_ended or not argument.startswith("-")):
+            break
+        if not ARGUMENT_END.match(text, match.end()):
+            if has_options or word != argument or argument.lower() == PACKAGE.lower():
+                raise ValueError(ambiguous)
+            break
+        if needs_value:
+            if not argument or argument.startswith("-"):
+                break
+            position = match.end()
+            needs_value = False
+            continue
+        if not argument.startswith("-") or options_ended:
+            bare = word == argument
+            candidate = PROSE_PUNCTUATION.split(argument, maxsplit=1)[0].rstrip(".") if bare else argument
+            if not PACKAGE_ID.fullmatch(candidate):
+                break
+            operand = candidate
+            position = match.end()
+            if bare and candidate != argument:
+                position = match.start("word") + len(candidate)
+                break
+            if position < len(text) and not text[position].isspace():
+                break
+            continue
+        has_options = True
+        if argument == "--":
+            options_ended = True
+            position = match.end()
+            continue
+        option = re.fullmatch(rf"({OPTION})(?:[:=](.*))?", argument, re.DOTALL)
+        if option:
+            name, value = option.groups()
+            if name in VALUE_OPTIONS and (value is None or unquote(value)):
+                needs_value = value is None
+                position = match.end()
+                continue
+            if name in FLAGS and (value is None or unquote(value).lower() in BOOLEAN_VALUES):
+                position = match.end()
+                if name == "--create-manifest-if-needed" and value is None:
+                    # This SDK flag alone also consumes a separate Boolean value.
+                    boolean = ARGUMENT.match(text, position)
+                    if (boolean and unquote(boolean["word"]).lower() in BOOLEAN_VALUES
+                            and ARGUMENT_END.match(text, boolean.end())):
+                        position = boolean.end()
+                continue
+        if operand:
+            break
+        raise ValueError(ambiguous)
+    if operand is None and (has_options or text[position:].lstrip().startswith(tuple(QUOTES))):
+        raise ValueError(ambiguous)
+    return operand, position
+
+
+def count_prose_installs(paragraph):
+    position = 0
+    count = 0
+    while invocation := INSTALL_INVOCATION.search(paragraph, position):
+        operand, position = install_operand(paragraph, invocation.end())
+        if operand and operand.lower() == PACKAGE.lower():
+            count += 1
+    return count
 
 
 def validate_readme(readme, version, finalized):
@@ -103,12 +199,12 @@ def validate_readme(readme, version, finalized):
 
     heading = "## Install" if finalized else "## Installation (Coming Soon)"
     block, paragraphs = install_section(readme, heading)
-    if sum(count_install_commands(text) for text in (*block, *paragraphs)) != 1:
-        raise ValueError("README installation section must contain exactly one command to install " + PACKAGE)
     install = f"dotnet tool install {PACKAGE} --version {version}"
     if block not in ([install], ["dotnet new tool-manifest", install]):
         raise ValueError("README installation block must contain only the exact versioned tool install command "
                          "and an optional preceding tool manifest command")
+    if any(count_prose_installs(paragraph) for paragraph in paragraphs):
+        raise ValueError("README installation section must contain exactly one command to install " + PACKAGE)
 
 
 def version_section(changelog, version):

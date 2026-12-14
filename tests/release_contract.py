@@ -27,6 +27,74 @@ BLOCK = f"```bash\n{INSTALL}\n```\n"
 README = f"## Install\n\nInstall the tool from NuGet.\n\n{BLOCK}"
 NOTES = "### Added\n\n- Generate a completion file."
 CHANGELOG = f"## [0.1.0] - 2026-01-01\n\n{NOTES}\n"
+GUIDES = (release.ROOT / "README.md", release.PACKAGE_README)
+
+
+def shipping_guide(source, finalized):
+    guide = source.read_text(encoding="utf-8")
+    if not finalized:
+        return guide
+    paragraphs = guide.split("\n\n")
+    return "\n\n".join(paragraph for paragraph in paragraphs
+                       if not any(marker in paragraph for marker in release.README_MARKERS[:2])).replace(
+                           "## Installation (Coming Soon)", "## Install", 1)
+
+
+def operand_cases(guide):
+    fenced = BLOCK.replace(INSTALL, f"{MANIFEST}\n{INSTALL}")
+    assert guide.count(fenced) == 1
+    cases = (
+        ("later sentence names project", "Run dotnet tool install Example.Tool. "
+         "KeelMatrix.CliCompletions uses a separate manifest.", True),
+        ("source URL names project", "Run dotnet tool install --add-source "
+         "https://example.test/KeelMatrix.CliCompletions Example.Tool.", True),
+        ("wrapped unrelated operand and later prose", 'Run "dotnet" "tool" "install" --source=KeelMatrix.CliCompletions\n'
+         "Example.Tool.\nKeelMatrix.CliCompletions uses a separate manifest.", True),
+        ("shared prefix and quoted path", 'Run dotnet tool install --tool-path "tools for KeelMatrix.CliCompletions" '
+         "KeelMatrix.CliCompletions.Extra.", True),
+        ("two installs with unrelated operands", "Run dotnet tool install KeelMatrix.CliCompletions-Other, "
+         "then run dotnet tool install Example.Tool --configfile KeelMatrix.CliCompletions.", True),
+        ("option value before and after operand", 'Run dotnet tool install --source=https://example.test/feed?q=KeelMatrix.CliCompletions '
+         'Example.Tool --tool-path "dotnet tool install KeelMatrix.CliCompletions".', True),
+        ("ordinary description", "The dotnet tool install command’s options apply to the separate manifest.", True),
+        ("other command name", "The example.test/dotnet tool install KeelMatrix.CliCompletions phrase is a path.", True),
+        ("option value equals package and operand differs", "Run dotnet tool install --tool-path "
+         "KeelMatrix.CliCompletions Example.Tool.", True),
+        ("flag and correct version first", 'Run dotnet tool install --local --version 0.1.0 "KeelMatrix.CliCompletions".', False),
+        ("wrong version first", "Run dotnet tool install --version 0.1.1 KeelMatrix.CliCompletions.", False),
+        ("same project before punctuation and later prose", "Run dotnet tool install KeelMatrix.CliCompletions—then "
+         "use the local manifest.", False),
+        ("same project before a command separator", "Run dotnet tool install KeelMatrix.CliCompletions;"
+         "dotnet tool install Example.Tool.", False),
+        ("no version and multiple options", "Run dotnet tool install --global --add-source=https://example.test/feed "
+         "KeelMatrix.CliCompletions.", False),
+        ("option value and operand are both package", "Run dotnet tool install --tool-path KeelMatrix.CliCompletions "
+         "KeelMatrix.CliCompletions.", False),
+        ("wrapped true flags and terminated operand", "Run “dotnet”\t“tool”\n“install” --create-manifest-if-needed=false --\n"
+         "‘keelmatrix.clicompletions’.", False),
+        ("optional separate Boolean value", "Run dotnet tool install --create-manifest-if-needed false "
+         "KeelMatrix.CliCompletions.", False),
+        ("optional Boolean value omitted", "Run dotnet tool install --create-manifest-if-needed KeelMatrix.CliCompletions.", False),
+        ("quoted command phrase and operand", "Run “dotnet tool install” --local ‘KeelMatrix.CliCompletions’.", False),
+        ("space in quoted attached option", 'Run dotnet tool install --tool-path="my tools" KeelMatrix.CliCompletions.', False),
+        ("second invocation has the project operand", "Run dotnet tool install Example.Tool. "
+         'Then run "dotnet tool install --version:0.1.1 KeelMatrix.CliCompletions".', False),
+        ("unknown option", "Run dotnet tool install --unrecognized KeelMatrix.CliCompletions.", False),
+        ("option with omitted value", "Run dotnet tool install --version --global KeelMatrix.CliCompletions.", False),
+        ("option with empty attached value", 'Run dotnet tool install --tool-path="" KeelMatrix.CliCompletions.', False),
+        ("ambiguous quoted operand boundary", 'Run dotnet tool install --local "KeelMatrix.CliCompletions"Extra.', False),
+    )
+    for name, prose, passes in cases:
+        for side, replacement in (("before", f"{prose}\n\n{fenced}"), ("after", f"{fenced}\n{prose}\n")):
+            for ending, newline in (("LF", "\n"), ("CRLF", "\r\n")):
+                yield f"{name}, {side} fence ({ending})", guide.replace(fenced, replacement).replace("\n", newline), passes
+    yield "canonical guide", guide, True
+    yield "no manifest", guide.replace(MANIFEST + "\n", "", 1), True
+    yield "unrelated section", guide + f"\n## Further examples\n\n{BLOCK}", True
+    yield "extra fence", guide.replace(fenced, f"{fenced}\n{BLOCK}"), False
+    yield "wrong order", guide.replace(fenced, BLOCK.replace(INSTALL, f"{INSTALL}\n{MANIFEST}")), False
+    yield "missing fence", guide.replace(fenced, "Follow the tool installation instructions."), False
+    yield "unsupported Markdown", guide.replace(fenced, f"Use `{INSTALL}`.\n\n{fenced}"), False
 
 
 def prose_install_cases():
@@ -210,6 +278,15 @@ class ReleaseContractTests(unittest.TestCase):
                         changelog.write_text(CHANGELOG, encoding="utf-8")
                         target.write_bytes(readme.encode("utf-8"))
                         prepare(passes)
+            finalized_guides = tuple(shipping_guide(guide, finalized=True) for guide in GUIDES)
+            for target, guide in zip((root / "README.md", project_readme), finalized_guides):
+                for destination, canonical in zip((root / "README.md", project_readme), finalized_guides):
+                    destination.write_text(canonical, encoding="utf-8")
+                for name, readme, passes in operand_cases(guide):
+                    with self.subTest(surface=str(target.relative_to(root)), case=name):
+                        target.write_bytes(readme.encode("utf-8"))
+                        prepare(passes)
+            (root / "README.md").write_text(README, encoding="utf-8")
             project_readme.write_text(README, encoding="utf-8")
             changelog.write_text(CHANGELOG.replace("2026-01-01", "Planned"), encoding="utf-8")
             prepare(False, refusal="changelog")
@@ -228,6 +305,9 @@ class ReleaseContractTests(unittest.TestCase):
                 cases = [(name, readme, passes, True) for name, readme, passes in install_cases()]
                 cases.extend((name, draft_readme(readme), False, False) for name, readme in prose_install_cases())
                 cases.append(("draft single block", draft_readme(README), True, False))
+                for finalized in (False, True):
+                    cases.extend((name, readme, passes, finalized) for name, readme, passes in
+                                 operand_cases(shipping_guide(release.PACKAGE_README, finalized)))
                 for name, readme, passes, finalized in cases:
                     with self.subTest(case=name, finalized=finalized):
                         data = readme.encode("utf-8")
@@ -271,6 +351,18 @@ class ReleaseContractTests(unittest.TestCase):
                             target.write_bytes(draft_readme(readme).encode("utf-8"))
                             release.validate_source()
                     target.write_text(draft, encoding="utf-8")
+                draft_guides = tuple(shipping_guide(guide, finalized=False) for guide in GUIDES)
+                for target, guide in zip((root_readme, project_readme), draft_guides):
+                    for destination, canonical in zip((root_readme, project_readme), draft_guides):
+                        destination.write_text(canonical, encoding="utf-8")
+                    for name, readme, passes in operand_cases(guide):
+                        with self.subTest(path=target.name, case=name):
+                            target.write_bytes(readme.encode("utf-8"))
+                            if passes:
+                                self.assertIsNone(release.validate_source())
+                            else:
+                                with self.assertRaises(ValueError):
+                                    release.validate_source()
 
 
 if __name__ == "__main__":
