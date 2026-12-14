@@ -97,20 +97,28 @@ internal static class BashEmitter
 
         foreach (var option in command.Options)
         {
+            // The document grammar accepts a wider spelling set than the
+            // pinned tokenizer can consume. Keep those names out of Bash state.
+            var spellings = Array.FindAll(option.Spellings, IsProducerOption);
+            if (spellings.Length == 0)
+            {
+                continue;
+            }
+
             var value = option.TakesValue ? 1 : 0;
             if (!option.Hidden && option.Choices.Length > 0)
             {
                 value = choiceOptions.Count + 2;
                 choiceOptions.Add(option);
             }
-            foreach (var spelling in option.Spellings)
+            foreach (var spelling in spellings)
             {
                 output.Line($"                    options[{Quote("x" + spelling)}]={Number(value)}");
             }
             if (!option.Hidden)
             {
                 output.Write("                    option_names+=(");
-                WriteWords(output, option.Spellings);
+                WriteWords(output, spellings);
                 output.Line(")");
             }
         }
@@ -121,6 +129,10 @@ internal static class BashEmitter
             WriteCommand(child, output, choiceOptions, ref nextNode);
         }
     }
+
+    private static bool IsProducerOption(string spelling) =>
+        spelling.Length == 2 ? char.IsAsciiLetter(spelling[1])
+        : spelling.Length >= 4 && char.IsAsciiLetter(spelling[2]);
 
     private static int NodeCount(Command command)
     {

@@ -34,13 +34,13 @@ Branch options remain available in descendants, including when Spectre exports `
 
 Use Bash's default word breaks and place the cursor at the end of an unquoted word. Use a space between an option and its value. Attached spellings using `=`, `:`, or `@` stop suggestions. Before a subcommand, quote completed option values containing `:`, `=`, or `@`. For example, type `yourapp repo --target 'https://example.test/a' a` before pressing Tab. Unquoted forms can yield no suggestions. Completion inside an unfinished quoted token is outside the supported context.
 
-Completed literal quotes and escapes are interpreted before matching commands and options. A completed `--` ends suggestions, including when quoted. An option-like word in place of a scalar value stops suggestions. Digit-led values such as `-1.5` can be consumed as data. See the [Bash completion profile](https://github.com/KeelMatrix/CliCompletions/blob/main/docs/spectre-scalar-v1.md#bash-completion) for the supported shell context.
+Completed literal quotes and escapes are interpreted before matching commands and options. A completed `--` ends suggestions, including when quoted. An option-like word in place of a scalar value stops suggestions. Digit-led values such as `-1.5` and completed literals such as `'-1 text'` can be consumed as data. See the [Bash completion profile](https://github.com/KeelMatrix/CliCompletions/blob/main/docs/spectre-scalar-v1.md#bash-completion) for the supported shell context.
 
-The tool suggests finite choices only when the saved option argument provides `acceptedValues`. Missing and null choices are empty. The Spectre exporter does not infer enum choices. The [profile reference](https://github.com/KeelMatrix/CliCompletions/blob/main/docs/spectre-scalar-v1.md) lists the accepted fields, spelling rules, and limits.
+The tool suggests declared `acceptedValues` that the pinned tokenizer can consume as scalars. Missing or null choices produce no suggestions. Option spellings must also be usable by that tokenizer to appear in completion. The Spectre exporter does not infer enum choices. The [profile reference](https://github.com/KeelMatrix/CliCompletions/blob/main/docs/spectre-scalar-v1.md) lists the accepted fields, spelling rules, and limits.
 
 ## Errors and output
 
-Errors are written to stderr. `--diagnostics json` emits one object with `schemaVersion`, `status`, `code`, and `jsonPointer`. Text is the default and gives specific guidance for argument errors. For example, an option with arity 0..1 fails with `CC_PROFILE`, exit 2, and a pointer to the option argument's arity. Invalid UTF-8 or an undecodable Unicode escape in a known JSON string reports its safe location when the document structure is readable. The previous output remains intact.
+Errors are written to stderr. `--diagnostics json` emits one object with `schemaVersion`, `status`, `code`, and `jsonPointer`. Text is the default and gives specific guidance for argument errors. For example, an option with arity 0..1 fails with `CC_PROFILE`, exit 2, and a pointer to the option argument's arity. Invalid UTF-8 or an undecodable Unicode escape in a known JSON string reports its safe location when the document is framed, even if a field type or profile rule also fails. The previous output remains intact.
 
 | Exit | Meaning |
 | --- | --- |

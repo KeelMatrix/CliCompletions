@@ -18,6 +18,27 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
 {
     private static readonly SearchValues<char> OptionCharacters = SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+    private enum Shape { None, Document, Info, Command, Option, Argument, Arity, Metadata }
+
+    private sealed record Field(string Name, Shape Shape = Shape.None, bool Items = false);
+
+    // The same schema enforces allowed keys and locates text even when its JSON type is wrong.
+    private static readonly Dictionary<Shape, Field[]> Fields = new()
+    {
+        [Shape.Document] = [new("opencli"), new("command", Shape.Command), new("info", Shape.Info)],
+        [Shape.Info] = [new("title"), new("version"), new("description")],
+        [Shape.Command] = [new("name"), new("aliases", Items: true), new("commands", Shape.Command, true),
+            new("options", Shape.Option, true), new("arguments", Shape.Argument, true), new("description"),
+            new("hidden"), new("examples", Items: true), new("metadata", Shape.Metadata, true)],
+        [Shape.Option] = [new("name"), new("aliases", Items: true), new("arguments", Shape.Argument, true),
+            new("description"), new("hidden"), new("recursive"), new("required"), new("group"),
+            new("metadata", Shape.Metadata, true)],
+        [Shape.Argument] = [new("name"), new("arity", Shape.Arity), new("acceptedValues", Items: true),
+            new("required"), new("hidden"), new("description"), new("group"), new("metadata", Shape.Metadata, true)],
+        [Shape.Arity] = [new("minimum"), new("maximum")],
+        [Shape.Metadata] = [new("name"), new("value")],
+    };
+
     private int commandCount;
     private int spellingCount;
     private int effectiveCount;
@@ -30,7 +51,6 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             input = input[3..];
         }
 
-        var validEncoding = Utf8.IsValid(input.Span);
         try
         {
             var reader = new Utf8JsonReader(input.Span, new JsonReaderOptions { MaxDepth = Limits.JsonDepth + 1 });
@@ -44,22 +64,58 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             }
 
             using var document = JsonDocument.Parse(input, new JsonDocumentOptions { MaxDepth = Limits.JsonDepth });
-            // The JSON parser can frame a string before decoding its UTF-8.
-            // Resolve known keys and values before rejecting bad encoding so an
-            // unreadable string can carry the same safe location as a bad escape.
-            var root = new OpenCli(cancellationToken).ReadDocument(document.RootElement);
-            return validEncoding ? root : throw new Diagnostic(Code.Json);
+            var profile = new OpenCli(cancellationToken);
+            // Framing establishes whether a pointer is reliable. Decode strings
+            // before semantic validation if the input can contain bad text.
+            if (!Utf8.IsValid(input.Span) || input.Span.IndexOf("\\u"u8) >= 0)
+            {
+                profile.ValidateText(document.RootElement, "", Shape.Document);
+            }
+            return profile.ReadDocument(document.RootElement);
         }
-        catch (Exception error) when (error is JsonException or DecoderFallbackException
-            || !validEncoding && error is Diagnostic { Code: not Code.Json })
+        catch (JsonException)
         {
             throw new Diagnostic(Code.Json);
         }
     }
 
+    private void ValidateText(JsonElement element, string pointer, Shape shape = Shape.None, bool items = false)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String:
+                _ = String(element, pointer);
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                {
+                    var name = PropertyName(property, pointer);
+                    var field = items ? null : FindField(shape, name);
+                    if (field is null)
+                    {
+                        ValidateText(property.Value, pointer);
+                    }
+                    else
+                    {
+                        ValidateText(property.Value, pointer + "/" + field.Name, field.Shape, field.Items);
+                    }
+                }
+                break;
+            case JsonValueKind.Array:
+                var index = 0;
+                foreach (var item in element.EnumerateArray())
+                {
+                    ValidateText(item, items ? At(pointer, index) : pointer, items ? shape : Shape.None);
+                    index++;
+                }
+                break;
+        }
+    }
+
     private Command ReadDocument(JsonElement document)
     {
-        Object(document, "", "opencli", "command", "info");
+        Object(document, "", Shape.Document);
         if (RequiredText(Property(document, "opencli"), "/opencli") != "0.1-draft")
         {
             throw new Diagnostic(Code.Version, "/opencli");
@@ -68,7 +124,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         var info = Property(document, "info");
         if (!IsMissing(info))
         {
-            Object(info, "/info", "title", "version", "description");
+            Object(info, "/info", Shape.Info);
             DescriptiveFields(info, "/info", "title", "version", "description");
         }
 
@@ -80,7 +136,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         cancellationToken.ThrowIfCancellationRequested();
         CheckLimit(depth, Limits.CommandDepth, pointer);
         CheckLimit(++commandCount, Limits.Commands, pointer);
-        Object(node, pointer, "name", "aliases", "commands", "options", "arguments", "description", "hidden", "examples", "metadata");
+        Object(node, pointer, Shape.Command);
         var spellings = Spellings(node, pointer, isOption: false);
         var hidden = Flag(node, "hidden", pointer);
         DescriptiveFields(node, pointer, "description");
@@ -154,7 +210,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
     private Option ReadOption(JsonElement option, string pointer)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Object(option, pointer, "name", "aliases", "arguments", "description", "hidden", "recursive", "required", "group", "metadata");
+        Object(option, pointer, Shape.Option);
         var spellings = Spellings(option, pointer, isOption: true);
         var hidden = Flag(option, "hidden", pointer);
         _ = Flag(option, "recursive", pointer);
@@ -175,14 +231,14 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
     private string[] ReadArgument(JsonElement argument, string pointer, bool isOption)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        Object(argument, pointer, "name", "arity", "acceptedValues", "required", "hidden", "description", "group", "metadata");
+        Object(argument, pointer, Shape.Argument);
         var required = Flag(argument, "required", pointer, defaultValue: true);
         _ = Flag(argument, "hidden", pointer);
         DescriptiveFields(argument, pointer, "name", "description", "group");
         Metadata(argument, pointer);
 
         var arity = Property(argument, "arity");
-        Object(arity, pointer + "/arity", "minimum", "maximum");
+        Object(arity, pointer + "/arity", Shape.Arity);
         if (!IsOne(Property(arity, "minimum")) || !IsOne(Property(arity, "maximum")) || (isOption && !required))
         {
             throw new Diagnostic(Code.Profile, pointer + "/arity");
@@ -273,7 +329,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entryPointer = At(pointer + "/metadata", entryIndex);
-            Object(entry, entryPointer, "name", "value");
+            Object(entry, entryPointer, Shape.Metadata);
             DescriptiveFields(entry, entryPointer, "name", "value");
             entryIndex++;
         }
@@ -297,7 +353,7 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         CheckLimit(StrictUtf8.GetByteCount(RequiredText(element, pointer)), Limits.Metadata, pointer);
     }
 
-    private static void Object(JsonElement element, string pointer, params string[] keys)
+    private static void Object(JsonElement element, string pointer, Shape shape)
     {
         if (element.ValueKind != JsonValueKind.Object)
         {
@@ -307,17 +363,8 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var property in element.EnumerateObject())
         {
-            string name;
-            try
-            {
-                name = property.Name;
-            }
-            catch (Exception error) when (error is InvalidOperationException or DecoderFallbackException)
-            {
-                throw new Diagnostic(Code.Json, pointer);
-            }
-
-            if (!keys.Contains(name, StringComparer.Ordinal))
+            var name = PropertyName(property, pointer);
+            if (FindField(shape, name) is null)
             {
                 throw new Diagnostic(Code.Profile, pointer);
             }
@@ -325,6 +372,33 @@ internal sealed class OpenCli(CancellationToken cancellationToken)
             {
                 throw new Diagnostic(Code.Json, pointer + "/" + name);
             }
+        }
+    }
+
+    private static Field? FindField(Shape shape, string name)
+    {
+        if (Fields.TryGetValue(shape, out var fields))
+        {
+            foreach (var field in fields)
+            {
+                if (field.Name == name)
+                {
+                    return field;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static string PropertyName(JsonProperty property, string pointer)
+    {
+        try
+        {
+            return property.Name;
+        }
+        catch (Exception error) when (error is InvalidOperationException or DecoderFallbackException)
+        {
+            throw new Diagnostic(Code.Json, pointer);
         }
     }
 

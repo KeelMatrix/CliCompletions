@@ -99,9 +99,10 @@ def readline(script, cases):
         )
         os.write(fd, setup.encode())
         read_until(fd, b"\r\nKMINIT\r\n")
-        for line, expected in cases:
+        for line, expected, *continuation in cases:
             left, separator, right = line.partition("|")
-            os.write(fd, (left + right).encode() + b"\x02" * len(right) + b"\t")
+            typed = (left + right).encode().replace(b"\t", b"\x16\t")  # Readline quoted-insert.
+            os.write(fd, typed + b"\x02" * len(right) + b"\t")
             output = read_until(fd, b"@@\r\n")
             found = re.findall(rb"@@([^@\r\n]*)@@", output)[-1].decode()
             candidates = [] if not found else found.split("|")
@@ -114,6 +115,17 @@ def readline(script, cases):
                     assert actual.decode() == left + right and int(point) == len(left), (line, actual, point)
                 else:
                     assert actual.decode() == left.rsplit(" ", 1)[0] + " " + expected[0] + right, (line, actual)
+            if continuation:
+                suffix, next_candidates = continuation[0]
+                os.write(fd, b"\x18\x02")
+                buffer = read_until(fd, b":END\r\n")
+                point, actual = re.findall(rb"\r\nBUFFER:(\d+):(.*):END\r\n", buffer)[-1]
+                inserted = left.rsplit(" ", 1)[0] + " " + expected[0] + " "
+                assert actual.decode() == inserted and int(point) == len(inserted), (line, actual, point)
+                os.write(fd, suffix.encode() + b"\t")
+                output = read_until(fd, b"@@\r\n")
+                found = re.findall(rb"@@([^@\r\n]*)@@", output)[-1].decode()
+                assert sorted(found.split("|")) == sorted(next_candidates), (line, suffix, found)
             os.write(fd, b"\x01\x0b")  # Move to start, then clear the line.
     finally:
         os.close(fd)
@@ -152,6 +164,8 @@ def check_completed_words(script, sample):
     leaf_options = [*branch_options, "--format", "-f"]
     invalid = ["--missing", "--verbose", "-v", "-xz", "-", "-.5", "--"]
     values = ["text", "", "-1", "-1.5", "-1e2", "-2ab", "https://example.test/a=b@c", "a b"]
+    digit_led = ["-1 text", "-2\ttext"]
+    values.extend(digit_led)
     arrays, contexts = [], []
     for branch, options in ((True, branch_options), (False, leaf_options)):
         prefix = ["repo"] if branch else ["repo", "add", "path"]
@@ -169,6 +183,10 @@ def check_completed_words(script, sample):
                 if branch and valid and any(delimiter in word for delimiter in ":=@"):
                     spelling = f"'{word}'"
                 contexts.append((f"{' '.join(tokens[:-2])} {spelling} {current}", expected))
+                if word in digit_led:
+                    alias = "r" if branch else "r a path"
+                    for literal in (f'"{word}"', word.replace(" ", "\\ ").replace("\t", "\\\t")):
+                        contexts.append((f"yourapp {alias} {option} {literal} {current}", expected))
                 if not valid:
                     contexts.append((f"{' '.join(tokens[:-2])} '{word}' {current}", []))
     for option in ("--", "--bogus", "-vv", "-"):
@@ -187,7 +205,16 @@ def check_completed_words(script, sample):
         ("yourapp repo add path --target https://example.test/:--bogus --q", ["--quiet"]),
         ("yourapp repo add path:--q", []),
     ])
-    arrays.append((["yourapp", "repo", "add", "-1.5", "--q"], ["--quiet"]))
+    positionals = ["-1.5", *digit_led]
+    for word in positionals:
+        run(sample, "r", "a", word, "--quiet")
+        arrays.append((["yourapp", "r", "a", word, "--q"], ["--quiet"]))
+        for literal in (shlex.quote(word), f'"{word}"', word.replace(" ", "\\ ").replace("\t", "\\\t")):
+            contexts.append((f"yourapp r a {literal} --q", ["--quiet"]))
+    contexts.extend([
+        ("yourapp repo '-1 text' a", []),
+        ("yourapp repo --target -1 text a", []),
+    ])
     for delimiter in "=:@":
         for spelling in ("--target", "'--target'", "\\--target", "--tar'get'"):
             contexts.extend([
@@ -196,7 +223,7 @@ def check_completed_words(script, sample):
             ])
     check_arrays(script, arrays)
     readline(script, contexts)
-    print(f"{len(arrays) - 1} pinned Spectre arguments, {len(arrays)} direct arrays and "
+    print(f"{len(arrays)} pinned Spectre arguments, {len(arrays)} direct arrays and "
           f"{len(contexts)} completed-word Readline contexts passed")
 
 
@@ -252,6 +279,18 @@ def test(tool, sample, work):
     root["description"] = "Ignored punctuation: ' \" $ ( ) ; | < >"
     root["options"] = [{"name": "--global"}, {"name": "--internal", "hidden": True}]
     repo = root["commands"][0]
+    target = next(option for option in repo["options"] if option["name"] == "--target")
+    unusable = ["--missing", "--verbose", "-v", "-xz", "-", "-.5", "--"]
+    target["arguments"][0]["acceptedValues"] = ["plain", "-1", "-2ab", *unusable]
+    # The approved document spelling grammar includes entries that the pinned
+    # tokenizer cannot read as option names. Preserve data acceptance.
+    target["aliases"].extend(["-1", "--1name", "--x"])
+    for spelling in ("-1", "--1name", "--x"):
+        result = subprocess.run([sample, "r", spelling, "plain", "a", "path"], capture_output=True, timeout=10)
+        assert result.returncode != 0, (spelling, result)
+    for value in ["plain", "-1", "-2ab", *unusable]:
+        result = subprocess.run([sample, "r", "-t", value, "a", "path"], capture_output=True, timeout=10)
+        assert (result.returncode == 0) == (value not in unusable), (value, result)
     hidden_value = next(option for option in repo["options"] if option["name"] == "--hidden-value")
     hidden_value["arguments"][0]["acceptedValues"] = ["private"]
     repo["commands"][0]["options"][0]["arguments"][0]["acceptedValues"] = [
@@ -285,6 +324,18 @@ def test(tool, sample, work):
     ]])
 
     readline_cases = [
+        ("yourapp r -t ", ["plain", "-1", "-2ab"]),
+        ("yourapp r --target -", ["-1", "-2ab"]),
+        ("yourapp r --target --", []),
+        ("yourapp r --target -v", []),
+        ("yourapp r --target -x", []),
+        ("yourapp r --target -.", []),
+        ("yourapp r -1", []),
+        ("yourapp r --1", []),
+        ("yourapp r --x", []),
+        ("yourapp r -t pl", ["plain"], ("a", ["a", "add"])),
+        ("yourapp r -t -1", ["-1"], ("a", ["a", "add"])),
+        ("yourapp r a path --target -2", ["-2ab"], ("--q", ["--quiet"])),
         ("yourapp r a --q", ["--quiet"]),
         ("aliasapp --global r --debug a --v", ["--verbose"]),
         ("yourapp repo --target 'https://example.test/a=b@c' a", ["a", "add"]),

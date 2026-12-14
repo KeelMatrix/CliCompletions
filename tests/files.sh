@@ -81,6 +81,17 @@ for bad_text in '\0300\0257' '\0355\0240\0200' '\\uD800'; do
     expect_json '{"opencli":"0.1-draft","command":{"name":"app","description":"é'"$bad_text"'"}}' '"/command/description"'
     expect_json '{"opencli":"0.1-draft","command":{"name":"app","aliases":["first","'"$bad_text"'"]}}' '"/command/aliases/1"'
     expect_json '{"opencli":"0.1-draft","command":{"name":"app","private'"$bad_text"'":null}}' '"/command"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","hidden":"'"$bad_text"'"}}' '"/command/hidden"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","aliases":"'"$bad_text"'"}}' '"/command/aliases"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","options":[{"name":"--flag","arguments":[{"arity":{"minimum":"'"$bad_text"'","maximum":1}}]}]}}' '"/command/options/0/arguments/0/arity/minimum"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","commands":[{"name":"leaf","metadata":[{"name":"label","value":"'"$bad_text"'"}]}]}}' '"/command/commands/0/metadata/0/value"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","aliases":[{"private":"'"$bad_text"'"}]}}' '"/command/aliases/0"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","private":{"description":["'"$bad_text"'"]}}}' '"/command"'
+    expect_json '{"opencli":"0.1-draft","command":{"private":"plain","description":"'"$bad_text"'","name":"app"}}' '"/command/description"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","description":"'"$bad_text"'","private":false}}' '"/command/description"'
+    expect_json '{"opencli":"wrong","command":{"name":"app","hidden":"'"$bad_text"'","description":"'"$bad_text"'"}}' '"/command/hidden"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","description":"'"$bad_text"'","hidden":"'"$bad_text"'"}}' '"/command/description"'
+    expect_json '{"opencli":"0.1-draft","command":{"name":"app","hidden":"'"$bad_text"'","description":' null
 done
 expect_json '\0377\0376{\0000' null
 expect_json '\0357\0273{"opencli":"0.1-draft"}' null

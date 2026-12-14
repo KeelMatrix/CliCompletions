@@ -17,15 +17,52 @@ README_MARKERS = (
 )
 
 
+def install_block(readme, heading):
+    """Find the first top-level Bash block in the named ATX section."""
+    in_install = False
+    block = []
+    fence = None
+    for line in readme.replace("\r\n", "\n").split("\n"):
+        if fence:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + rf"{{{len(fence)},}}[ \t]*", line):
+                if in_install and shell:
+                    return block
+                fence = None
+            elif in_install and shell:
+                block.append(line)
+            continue
+
+        # Raw HTML can hide or wrap a section. Keep the install preamble and
+        # section within the repository's ordinary Markdown convention.
+        if re.match(r" {0,3}<", line):
+            break
+        if re.match(r" {0,3}#{1,6}(?:[ \t]|$)", line):
+            if in_install:
+                break
+            in_install = line == heading
+        opener = re.fullmatch(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if opener and (opener[1][0] != "`" or "`" not in opener[2]):
+            fence = opener[1]
+            shell = opener[2].strip() == "bash"
+    raise ValueError("README needs a visible installation heading with a closed Bash block")
+
+
 def validate_readme(readme, version, finalized):
-    install = f"dotnet tool install {PACKAGE} --version {version}"
-    if install not in readme.splitlines():
-        raise ValueError("README installation version does not match the package")
     markers = tuple(marker in readme for marker in README_MARKERS)
-    if finalized and (any(markers) or "## Install" not in readme.splitlines()):
-        raise ValueError("The release README must have an Install heading and no unreleased markers")
+    if finalized and any(markers):
+        raise ValueError("The release README must have no unreleased markers")
     if not finalized and not all(markers):
         raise ValueError("The development README must identify the package as unreleased")
+
+    heading = "## Install" if finalized else "## Installation (Coming Soon)"
+    block = install_block(readme, heading)
+    commands = [line for line in block if line.strip() and not line.lstrip().startswith("#")]
+    install_prefix = f"dotnet tool install {PACKAGE}"
+    install = f"{install_prefix} --version {version}"
+    if commands[:1] == ["dotnet new tool-manifest"]:
+        commands = commands[1:]
+    if commands[:1] != [install] or any(line.startswith(install_prefix) for line in commands[1:]):
+        raise ValueError("README installation block must start with the exact versioned tool install command")
 
 
 def version_section(changelog, version):

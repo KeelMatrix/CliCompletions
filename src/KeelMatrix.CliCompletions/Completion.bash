@@ -34,6 +34,15 @@ __KM_FUNCTION___literal() {
     [[ -z $quote ]]
 }
 
+# Classify the full literal argument after shell framing. The scalar grammar
+# uses ASCII digits. A leading dash otherwise starts an option or terminator.
+__KM_FUNCTION___scalar() {
+    case "$1" in
+        -[0123456789]*|[!-]*|"") return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 __KM_FUNCTION__() {
     COMPREPLY=()
     local root="$1" current="$2" word raw fragment candidate
@@ -120,37 +129,21 @@ __KM_NODES__
         if (( pending && split && ${#children[@]} )); then
             return 0
         fi
-        # Spectre reads a short dash word beginning with a digit as data.
-        # Classify before clearing a pending scalar or ignoring a leaf value.
-        case "$word" in
-            -[0123456789]*)
-                [[ $word != *[[:space:]]* ]] || return 0
-                if (( !pending && ${#children[@]} )); then
-                    return 0
-                fi
+        if __KM_FUNCTION___scalar "$word"; then
+            if (( pending )); then
                 pending=0
-                ;;
-            -*)
-                if (( pending )) || [ "$word" = -- ]; then
-                    return 0
-                fi
-                pending="${options["x$word"]-}"
-                if [[ -z $pending ]]; then
-                    return 0
-                fi
-                ;;
-            *)
-                if (( pending )); then
-                    pending=0
-                elif (( ${#children[@]} )); then
-                    state="${children["x$word"]-}"
-                    if [[ -z $state ]]; then
-                        return 0
-                    fi
-                    enter=1
-                fi
-                ;;
-        esac
+            elif (( ${#children[@]} )); then
+                state="${children["x$word"]-}"
+                [[ -n $state ]] || return 0
+                enter=1
+            fi
+        else
+            if (( pending )) || [ "$word" = -- ]; then
+                return 0
+            fi
+            pending="${options["x$word"]-}"
+            [[ -n $pending ]] || return 0
+        fi
     done
 
     if (( pending )); then
@@ -163,6 +156,9 @@ __KM_CHOICES__
         choices=("${child_names[@]}")
     fi
     for candidate in "${choices[@]}"; do
+        if (( pending )) && ! __KM_FUNCTION___scalar "$candidate"; then
+            continue
+        fi
         if [ "${candidate:0:${#current}}" = "$current" ]; then
             COMPREPLY+=("$candidate")
         fi

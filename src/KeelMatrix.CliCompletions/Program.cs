@@ -24,7 +24,9 @@ internal static class Program
         breaks and place the cursor at the end of an unquoted word. Separate options
         from their values. Before a subcommand, quote completed option values
         containing ':', '=' or '@'. Completed literal quoting is interpreted
-        before matching. A completed '--' ends suggestions, even when quoted.
+        before matching. Digit-led values such as '-1 text' can be scalar data.
+        A completed '--' ends suggestions, even when quoted. Declared choices
+        are offered when Spectre can consume them as scalar data.
 
         --force              Replace an existing regular output file.
         --diagnostics MODE   Write error diagnostics as text (default) or JSON.

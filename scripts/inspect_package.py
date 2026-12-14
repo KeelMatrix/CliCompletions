@@ -3,11 +3,14 @@
 from hashlib import sha256
 from io import BytesIO
 import json
+import re
+import struct
 from pathlib import Path
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
+import zlib
 
 from PIL import Image
 
@@ -22,7 +25,18 @@ DESCRIPTION = "Generate a self-contained Bash completion file from a saved Spect
 TOOL = "tools/net10.0/any/"
 ICON = "icon.png"
 ICON_LIMIT = 200_000
-PNG_END = b"\0\0\0\0IEND\xaeB\x60\x82"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_COLOURS = {
+    0: (1, {1, 2, 4, 8, 16}),
+    2: (3, {8, 16}),
+    3: (1, {1, 2, 4, 8}),
+    4: (2, {8, 16}),
+    6: (4, {8, 16}),
+}
+ADAM7 = (
+    (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4),
+    (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2),
+)
 
 
 def require(condition, message):
@@ -37,14 +51,90 @@ def committed_file(commit, path):
     return subprocess.check_output(["git", "cat-file", "blob", entry[2]], cwd=ROOT)
 
 
-def has_complete_png_end(data):
-    # Pillow's chunk verification stops when it reads the IEND header.
-    offset = 8
-    while offset + len(PNG_END) <= len(data):
-        if data[offset + 4:offset + 8] == b"IEND":
-            return data[offset:] == PNG_END
-        offset += 12 + int.from_bytes(data[offset:offset + 4], "big")
-    return False
+def png_chunks(data):
+    require(data.startswith(PNG_SIGNATURE), "Package icon must have a PNG signature")
+    offset = len(PNG_SIGNATURE)
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        payload = offset + 8
+        checksum = payload + length
+        end = checksum + 4
+        require(end <= len(data) and re.fullmatch(rb"[A-Za-z]{2}[A-Z][A-Za-z]", kind),
+                "Package icon has an invalid PNG chunk length or type")
+        require(zlib.crc32(data[offset + 4:checksum]) == struct.unpack_from(">I", data, checksum)[0],
+                "Package icon has an invalid PNG chunk checksum")
+        if kind == b"IEND":
+            require(length == 0 and end == len(data), "Package icon must end at an empty PNG IEND chunk")
+        yield kind, data[payload:checksum]
+        if kind == b"IEND":
+            return
+        offset = end
+    raise SystemExit("Package icon must end at a complete PNG IEND chunk")
+
+
+def check_png_raster(compressed, width, height, bits_per_pixel, interlace):
+    passes = ADAM7 if interlace else ((0, 0, 1, 1),)
+    scanlines = []
+    for x, y, dx, dy in passes:
+        pass_width = (width - x + dx - 1) // dx
+        pass_height = (height - y + dy - 1) // dy
+        if pass_width and pass_height:
+            stride = 1 + (pass_width * bits_per_pixel + 7) // 8
+            scanlines.append((stride, pass_height))
+    expected = sum(stride * count for stride, count in scanlines)
+
+    # The zlib checksum and end marker must be consumed even if enough
+    # pixels were available earlier. Bound output by the declared raster.
+    stream = zlib.decompressobj()
+    try:
+        raster = stream.decompress(compressed, expected + 1)
+    except zlib.error as error:
+        raise SystemExit("Package icon has invalid PNG image compression") from error
+    require(stream.eof and not stream.unused_data and len(raster) == expected,
+            "Package icon must contain a single complete PNG raster of the declared size")
+    offset = 0
+    for stride, count in scanlines:
+        end = offset + stride * count
+        require(all(tag <= 4 for tag in raster[offset:end:stride]),
+                "Package icon has an invalid PNG scanline filter")
+        offset = end
+
+
+def check_png_structure(data):
+    chunks = png_chunks(data)
+    kind, header = next(chunks)
+    require(kind == b"IHDR" and len(header) == 13, "Package icon must start with one valid PNG header")
+    width, height, depth, colour, compression, filtering, interlace = struct.unpack(">IIBBBBB", header)
+    require((width, height) == (512, 512), "Package icon must be 512 by 512 pixels")
+    require(colour in PNG_COLOURS and depth in PNG_COLOURS[colour][1]
+            and compression == filtering == 0 and interlace in (0, 1),
+            "Package icon uses an invalid PNG pixel format")
+
+    compressed = bytearray()
+    seen_idat = False
+    closed_idat = False
+    palette_size = 0
+    for kind, payload in chunks:
+        if kind == b"IDAT":
+            require(not closed_idat, "Package icon PNG image data chunks must be consecutive")
+            seen_idat = True
+            compressed.extend(payload)
+            continue
+        closed_idat = seen_idat
+        if kind == b"PLTE":
+            require(not seen_idat and not palette_size and colour not in (0, 4)
+                    and 0 < len(payload) <= 768 and len(payload) % 3 == 0,
+                    "Package icon contains an invalid PNG palette")
+            palette_size = len(payload) // 3
+        elif kind != b"IEND":
+            require(kind[0] in range(ord("a"), ord("z") + 1) and kind not in {b"acTL", b"fcTL", b"fdAT"},
+                    "Package icon must be a static PNG with supported critical chunks")
+
+    require(seen_idat and (colour != 3 or 0 < palette_size <= 2 ** depth),
+            "Package icon is missing PNG image data or a valid indexed palette")
+    channels, _ = PNG_COLOURS[colour]
+    check_png_raster(compressed, width, height, channels * depth, interlace)
+    return palette_size if colour == 3 else None
 
 
 def check_icon(archive, metadata, commit):
@@ -53,14 +143,13 @@ def check_icon(archive, metadata, commit):
     require(len(entries) == 1, "Expected exactly one package icon at archive root")
     require(0 < entries[0].file_size <= ICON_LIMIT, "Package icon exceeds the size limit or is empty")
     data = archive.read(entries[0])
-    require(has_complete_png_end(data), "Package icon must end at a complete PNG end chunk")
+    palette_size = check_png_structure(data)
     try:
         with Image.open(BytesIO(data), formats=["PNG"]) as image:
-            require(image.size == (512, 512), "Package icon must be 512 by 512 pixels")
-            image.verify()
-        # verify() checks chunks. Reopen to decode the actual pixels as well.
-        with Image.open(BytesIO(data), formats=["PNG"]) as image:
             image.load()
+            if palette_size is not None:
+                require(image.mode == "P" and image.getextrema()[1] < palette_size,
+                        "Package icon has a pixel outside its PNG palette")
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
         raise SystemExit("Package icon could not be decoded as PNG") from error
 
@@ -68,6 +157,12 @@ def check_icon(archive, metadata, commit):
     git_digest = sha256(committed_file(commit, ICON)).hexdigest()
     require(archive_digest == git_digest, "Package icon does not match the frozen Git blob")
     print(f"Icon SHA-256 (archive and frozen Git blob) {archive_digest} ({len(data)} bytes)")
+
+
+def check_readme(archive, version, finalized):
+    readme = archive.read("README.md")
+    require(readme == PACKAGE_README.read_bytes(), "README.md differs from the shipping project README")
+    validate_readme(readme.decode("utf-8"), version, finalized=finalized)
 
 
 def check_archives(directory, icon, finalized):
@@ -138,9 +233,7 @@ def check_archives(directory, icon, finalized):
         require(source in pdb, "SourceLink does not point to this commit")
         for doc in ("LICENSE", "THIRD-PARTY-NOTICES.md"):
             require(main.read(doc) == (ROOT / doc).read_bytes(), f"{doc} differs from the repository version")
-        readme = main.read("README.md")
-        require(readme == PACKAGE_README.read_bytes(), "README.md differs from the shipping project README")
-        validate_readme(readme.decode(), version, finalized=finalized)
+        check_readme(main, version, finalized)
         if icon:
             check_icon(main, metadata, commit)
         else:

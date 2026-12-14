@@ -13,7 +13,8 @@ import validate_release as release
 
 VERSION = "0.1.0"
 TAG = "v" + VERSION
-README = "## Install\ndotnet tool install KeelMatrix.CliCompletions --version 0.1.0\n"
+INSTALL = "dotnet tool install KeelMatrix.CliCompletions --version 0.1.0"
+README = f"## Install\n\nInstall the tool from NuGet.\n\n```bash\n{INSTALL}\n```\n"
 NOTES = "### Added\n\n- Generate a completion file."
 CHANGELOG = f"## [0.1.0] - 2026-01-01\n\n{NOTES}\n"
 
@@ -68,6 +69,26 @@ class ReleaseContractTests(unittest.TestCase):
             for changelog in (f"{heading}\n\n{CHANGELOG}", f"{CHANGELOG}\n{heading}\n"):
                 with self.subTest(changelog=changelog), self.assertRaises(ValueError):
                     release.validate_contract(TAG, VERSION, README, changelog)
+
+    def test_install_heading_and_command_must_be_visible_in_the_same_section(self):
+        release.validate_readme(README.replace("```", "~~~"), VERSION, finalized=True)
+        for readme in (
+            f"~~~markdown\n## Install\n\n{INSTALL}\n~~~\n",
+            f"~~~markdown\n{README}~~~\n",
+            f"<!--\n{README}-->\n",
+            f"<details>\n\n{README}\n</details>\n",
+            f"    ## Install\n    {INSTALL}\n",
+            f"> ## Install\n> {INSTALL}\n",
+            README.replace("Install the tool from NuGet.", "## Examples\n\nInstall the tool from NuGet."),
+            README.replace("bash", "markdown"),
+            README.replace(INSTALL, f"# {INSTALL}"),
+            README.replace(VERSION, "0.1.1") + f"\n## Examples\n\n```bash\n{INSTALL}\n```\n",
+            README.replace(VERSION, "0.1.1") + f"\n```bash\n{INSTALL}\n```\n",
+            README.replace(INSTALL, f"cat <<'EOF'\n{INSTALL}\nEOF"),
+            README.replace("```\n", ""),
+        ):
+            with self.subTest(readme=readme), self.assertRaises(ValueError):
+                release.validate_readme(readme, VERSION, finalized=True)
 
     def test_root_and_pack_input_independently_enforce_version_and_release_markers(self):
         with tempfile.TemporaryDirectory() as directory:
